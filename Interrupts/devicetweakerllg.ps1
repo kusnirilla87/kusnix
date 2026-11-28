@@ -2508,7 +2508,7 @@ function Get-XHCIInterrupterDeviceMap {
 }
 
 $script:nicIMODVendorDB = @(
-    @{  
+    @{
         Family       = 'IntelEITR';  FamilyName = 'Intel I225/I226 (EITR)'
         VendorId     = '8086'
         DeviceIds    = @('15F2','15F3','0D9F','5502','125B','125C','125D','5503')
@@ -2516,21 +2516,21 @@ $script:nicIMODVendorDB = @(
         VectorLabels = @('Other','Q0','Q1','Q2','Q3')
         ReadMask     = [uint64]0x00007FFC;  WriteORBits = [uint64]0x80000000L
     },
-    @{  
+    @{
         Family     = 'IntelEITR';  FamilyName = 'Intel I210/I211 (EITR)'
         VendorId   = '8086'
         DeviceIds  = @('1533','1536','1537','1538','1539','157B','157C','1F40','1F41','1F45')
         BaseOffset = 0x1680;  Stride = 0x4;  MaxQueues = 4;  ReadWidth = 32
         ReadMask   = [uint64]0x00007FFC;  WriteORBits = [uint64]0x80000000L
     },
-    @{  
+    @{
         Family     = 'IntelEITR';  FamilyName = 'Intel I350 (EITR)'
         VendorId   = '8086'
         DeviceIds  = @('1521','1522','1523','1524')
         BaseOffset = 0x1680;  Stride = 0x4;  MaxQueues = 8;  ReadWidth = 32
         ReadMask   = [uint64]0x00007FFC;  WriteORBits = [uint64]0x80000000L
     },
-    @{  
+    @{
         Family       = 'IntelEITR';  FamilyName = 'Intel 82580 (EITR)'
         VendorId     = '8086'
         DeviceIds    = @('150E','150F','1510','1511')
@@ -2538,7 +2538,7 @@ $script:nicIMODVendorDB = @(
         VectorLabels = @(0..9 | ForEach-Object { "V$_" })
         ReadMask     = [uint64]0x00007FFC;  WriteORBits = [uint64]0x80000000L
     },
-    @{  
+    @{
         Family       = 'IntelEITR';  FamilyName = 'Intel 82576 (EITR)'
         VendorId     = '8086'
         DeviceIds    = @('1516','1518','1526')
@@ -2546,7 +2546,7 @@ $script:nicIMODVendorDB = @(
         VectorLabels = @(0..24 | ForEach-Object { "V$_" })
         ReadMask     = [uint64]0x00007FFC;  WriteORBits = [uint64]0x80000000L
     },
-    @{  
+    @{
         Family       = 'IntelEITR';  FamilyName = 'Killer E3100 (I225-based EITR)'
         VendorId     = '8086'
         DeviceIds    = @('3100','3101','3102')
@@ -2554,7 +2554,7 @@ $script:nicIMODVendorDB = @(
         VectorLabels = @('Other','Q0','Q1','Q2','Q3')
         ReadMask     = [uint64]0x00007FFC;  WriteORBits = [uint64]0x80000000L
     },
-    @{  
+    @{
         Family     = 'IntelITR';  FamilyName = 'Intel I219 (ITR)'
         VendorId   = '8086'
         DeviceIds  = @(
@@ -2568,28 +2568,28 @@ $script:nicIMODVendorDB = @(
         BaseOffset = 0x00C4;  Stride = 0x0;  MaxQueues = 1;  ReadWidth = 32
         ReadMask   = [uint64]0x0000FFFF;  WriteORBits = [uint64]0
     },
-    @{  
+    @{
         Family     = 'RealtekIntrMit';  FamilyName = 'Realtek RTL8111/8168'
         VendorId   = '10EC'
         DeviceIds  = @('8168','8161','8136','8167','8169')
         BaseOffset = 0x00E2;  Stride = 0x0;  MaxQueues = 1;  ReadWidth = 16
         ReadMask   = [uint64]0xFFFF;  WriteORBits = [uint64]0
     },
-    @{  
+    @{
         Family     = 'RealtekIntrMitV2';  FamilyName = 'Realtek RTL8125/8126 (per-Q)'
         VendorId   = '10EC'
         DeviceIds  = @('8125','8162','8126')
         BaseOffset = 0x0A00;  Stride = 0x8;  MaxQueues = 4;  ReadWidth = 32
         ReadMask   = [uint64]0x7F7F7F7F;  WriteORBits = [uint64]0
     },
-    @{  
+    @{
         Family     = 'RealtekIntrMit';  FamilyName = 'Realtek RTL8168KB'
         VendorId   = '10EC'
         DeviceIds  = @('3000')
         BaseOffset = 0x00E2;  Stride = 0x0;  MaxQueues = 1;  ReadWidth = 16
         ReadMask   = [uint64]0xFFFF;  WriteORBits = [uint64]0
     },
-    @{  
+    @{
         Family     = 'RealtekIntrMit';  FamilyName = 'Killer E2500/E2600 (Realtek-based)'
         VendorId   = '10EC'
         DeviceIds  = @('2600','2502','2500')
@@ -3723,12 +3723,12 @@ Start-HidTypePropertyPrefetch -Devices $script:cachedPnpDevicesAll
 function Get-DeviceIRQCounts {
     $allocations = if ($script:cachedIrqAllocations) { $script:cachedIrqAllocations } else { Get-CimInstance -ClassName Win32_PnPAllocatedResource -ErrorAction SilentlyContinue }
     $irqInfo = @{}
-    
+
     foreach ($allocation in $allocations) {
         try {
             $device = $allocation.Dependent
             if ($null -eq $device) { continue }
-            
+
             $deviceId = $null
             if ($device.PSObject.Properties.Name -contains 'DeviceID') {
                 $deviceId = $device.DeviceID
@@ -3740,9 +3740,9 @@ function Get-DeviceIRQCounts {
             }
             if (-not $deviceId) { continue }
             if ($deviceId -match 'ACPI') { continue }
-            
+
             $formattedId = Get-PNPId $deviceId
-            
+
             if (-not $irqInfo.ContainsKey($formattedId)) {
                 $irqInfo[$formattedId] = @{
                     Count = 0
@@ -3750,14 +3750,14 @@ function Get-DeviceIRQCounts {
                     MsiStatus = "Unknown"
                 }
             }
-            
+
             $resource = $allocation.Antecedent
             if ($null -ne $resource -and $resource.CimClass.CimClassName -eq 'Win32_IRQResource') {
                 $irqNumber = $resource.IRQNumber
                 $entry = $irqInfo[$formattedId]
                 $entry.Count++
                 $entry.IrqNumbers.Add($irqNumber)
-                
+
                 if ($irqNumber -gt 999) {
                     $entry.MsiStatus = "Enabled"
                 }
@@ -3770,7 +3770,7 @@ function Get-DeviceIRQCounts {
             Write-Warning "Error processing allocation: $_"
         }
     }
-    
+
     return $irqInfo
 }
 
@@ -3785,7 +3785,7 @@ function Create-ReservedCpuSetsUI {
     $reservedGroupBox.Text = "ReservedCpuSets"
     $resGbWidth = $script:affGroupBoxWidth
     $reservedGroupBox.Width = $resGbWidth
-    $reservedGroupBox.Height = 300      
+    $reservedGroupBox.Height = 300
     $reservedGroupBox.Left = 10
     $reservedGroupBox.Top = $topPos
     $reservedGroupBox.ForeColor = [System.Drawing.Color]::FromArgb(219,219,219)
@@ -3840,7 +3840,7 @@ function Create-ReservedCpuSetsUI {
     function script:Apply-ReservedColoring {
         param([bool[]]$reservedArr)
         $colorDefault = [System.Drawing.Color]::FromArgb(219,219,219)
-        $colorDim     = [System.Drawing.Color]::FromArgb(150,150,150)  
+        $colorDim     = [System.Drawing.Color]::FromArgb(150,150,150)
         $colorEffBlue = [System.Drawing.Color]::FromArgb(0,104,181)
         $colorReservedP = [System.Drawing.Color]::Yellow
         $colorReservedE = [System.Drawing.Color]::Green
@@ -4040,7 +4040,7 @@ function Create-ReservedCpuSetsUI {
     })
 
     $btnSetReserved.Add_Click({
-        $bytes = New-Object byte[] 8  
+        $bytes = New-Object byte[] 8
 
         foreach ($chk in $script:reservedCheckboxes) {
             $coreNum = [int]$chk.Tag
@@ -4171,7 +4171,7 @@ function Get-CurrentDevicePolicy($registryPath) {
             if ($val -ne $null) { return [int]$val }
         }
     } catch { }
-    return 0  
+    return 0
 }
 
 function Set-DevicePolicy($registryPath, $policy) {
@@ -4181,7 +4181,7 @@ function Set-DevicePolicy($registryPath, $policy) {
     $targetSubkey = "$relativePath\Device Parameters\Interrupt Management\Affinity Policy"
     try {
         $regKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey(
-            $targetSubkey, 
+            $targetSubkey,
             [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree
         )
         if ($regKey -ne $null) {
@@ -4200,7 +4200,7 @@ $fontBytes = [System.Convert]::FromBase64String(
 
 
 $tempFontPath = [System.IO.Path]::Combine(
-    [System.IO.Path]::GetTempPath(), 
+    [System.IO.Path]::GetTempPath(),
     "CPMono_v07_Plain.ttf"
 )
 try { [System.IO.File]::WriteAllBytes($tempFontPath, $fontBytes) } catch { }
@@ -4460,41 +4460,41 @@ public class DarkMode
 {
     [DllImport("dwmapi.dll", PreserveSig = true)]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-    
+
     [DllImport("uxtheme.dll", EntryPoint = "#135", CharSet = CharSet.Unicode)]
     public static extern int SetPreferredAppMode(int mode);
-    
+
     [DllImport("uxtheme.dll", EntryPoint = "#136", CharSet = CharSet.Unicode)]
     public static extern void FlushMenuThemes();
-    
+
     // DWMWA_USE_IMMERSIVE_DARK_MODE
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
-    
+
     // App mode values
     public const int APPMODE_DEFAULT = 0;
     public const int APPMODE_ALLOWDARK = 1;
     public const int APPMODE_FORCEDARK = 2;
     public const int APPMODE_FORCELIGHT = 3;
-    
+
     public static bool EnableDarkModeForWindow(IntPtr hwnd)
     {
         int darkMode = 1;
         int attr = DWMWA_USE_IMMERSIVE_DARK_MODE;
-        
+
         // Try the newer attribute first (Windows 10 20H1+)
         int result = DwmSetWindowAttribute(hwnd, attr, ref darkMode, sizeof(int));
-        
+
         // Fall back to older attribute for older Windows 10 versions
         if (result != 0)
         {
             attr = DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1;
             result = DwmSetWindowAttribute(hwnd, attr, ref darkMode, sizeof(int));
         }
-        
+
         return result == 0;
     }
-    
+
     public static void EnableDarkModeForApp()
     {
         SetPreferredAppMode(APPMODE_FORCEDARK);
@@ -6331,11 +6331,11 @@ function Test-IsIntelCpu {
     return [bool]$isIntel
 }
 
-$script:cppcRatings   = @{}          
-$script:cppcRanks     = @{}          
-$script:cppcEnabled   = $false       
-$script:cppcDebugMode = $false        
-$script:cppcShowRatings = $false     
+$script:cppcRatings   = @{}
+$script:cppcRanks     = @{}
+$script:cppcEnabled   = $false
+$script:cppcDebugMode = $false
+$script:cppcShowRatings = $false
 if ($PSBoundParameters.ContainsKey('cppcDebugMode') -or (Test-DebugFlagArg 'cppcDebugMode')) { $script:cppcDebugMode = $true }
 
 function Load-CPPCRatings {
@@ -6862,7 +6862,7 @@ function Get-PNPId($registryPath) {
         $cleanPath = $cleanPath -replace "\\\\", "\"
         $parts = $cleanPath -split '\\'
         if ($parts.Count -ge 2) {
-            $deviceId = $parts[1]  
+            $deviceId = $parts[1]
             $idComponents = $deviceId -split '&'
             $vendor = $null; $device = $null
             if ($parts[0].Equals('USB', [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -7268,8 +7268,8 @@ function Get-PciPortId($devicePath) {
     if ($parts.Count -lt 3) { return $null }
     $lastPart = $parts[-1]
     $segments = $lastPart -split '&'
-    if ($segments.Count -ge 3) { 
-        return "$($segments[0])&$($segments[1])&$($segments[2])" 
+    if ($segments.Count -ge 3) {
+        return "$($segments[0])&$($segments[1])&$($segments[2])"
     }
     return $null
 }
@@ -7726,18 +7726,18 @@ function Get-NetworkAdapterMSIRegistryPath($device) {
 }
 
 function Get-NetworkAdapterAffinityRegistryPath($device) {
-    if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") { 
-        return $device.RegistryPath 
+    if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
+        return $device.RegistryPath
     }
     elseif ($device.Category -eq "Network" -and $device.Role -eq "NetAdapterCx") {
-        if ($device.PSObject.Properties.Name -contains 'ConfigPath' -and $device.ConfigPath) { 
-            return $device.ConfigPath 
-        } else { 
-            return $device.RegistryPath 
+        if ($device.PSObject.Properties.Name -contains 'ConfigPath' -and $device.ConfigPath) {
+            return $device.ConfigPath
+        } else {
+            return $device.RegistryPath
         }
-    } 
-    else { 
-        return $device.RegistryPath 
+    }
+    else {
+        return $device.RegistryPath
     }
 }
 
@@ -7865,7 +7865,7 @@ function Get-CurrentNumRssQueues {
             }
         }
         return $null
-    } 
+    }
     catch {
         return $null
     }
@@ -7890,12 +7890,12 @@ function Get-AutoOptIrqPriority($dev) {
     # щоб Windows дійсно міг арбітрувати DPC/ISR, а не трактувати все як рівнозначне High
     # (що на практиці підвищує DPC latency через відсутність диференціації).
     if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU') { return 3 }          # GPU - критично для кадрів
-    
+
     if ($dev.Category -eq 'HID') {
     	if ($dev.Role -in @('Mouse', 'Keyboard', 'Controller')) {
     		return 3
         	}
-        
+
         return 2
     }
     if ($dev.Category -eq 'Network') {
@@ -7980,16 +7980,16 @@ function Set-DeviceAffinity($registryPath, $affinityHex) {
     $relativePath = Get-RelativeRegistryPath $registryPath
     if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { return $false }
     $targetSubkey = "$relativePath\Device Parameters\Interrupt Management\Affinity Policy"
-    
+
     try {
         $maskInt = [Convert]::ToInt64($affinityHex, 16)
-        
+
         if ($maskInt -ne 0) {
             $regKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey(
-                $targetSubkey, 
+                $targetSubkey,
                 [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree
             )
-            
+
             if ($regKey -ne $null) {
                 $maskBytes = New-Object byte[] $FixedByteLength
                 for ($i = 0; $i -lt $FixedByteLength; $i++) {
@@ -8001,8 +8001,8 @@ function Set-DeviceAffinity($registryPath, $affinityHex) {
             }
         }
         return $true
-    } 
-    catch { 
+    }
+    catch {
         return $false
     }
 }
@@ -9910,7 +9910,7 @@ function Format-PollingRateTag {
     $kHz = $Hz / 1000.0
 
     if ($kHz -ge 1.0 -and ($kHz % 1) -eq 0) {
-        return "{0:0}K" -f $kHz        
+        return "{0:0}K" -f $kHz
     }
     $formatted = $kHz.ToString("0.###")
     return "${formatted}K"
@@ -10487,7 +10487,7 @@ function Get-AudioEndpointMappings {
         if ($ep.FriendlyName -and $script:ignoredDualSenseAudioNames -contains $ep.FriendlyName) { continue }
         $parent1 = Get-PnpDeviceProperty -InstanceId $ep.InstanceId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue
         if (-not $parent1) { continue }
-        
+
         $parent2 = Get-PnpDeviceProperty -InstanceId $parent1.Data -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue
         if (-not $parent2) { continue }
 
@@ -11385,7 +11385,7 @@ function Refresh-DeviceUI {
                 $core = [int]$chk.Tag
                 if ($selectedSet.Contains($core)) {
                     $chk.Checked = $true
-                    $chk.AutoCheck = $false   
+                    $chk.AutoCheck = $false
                 } else {
                     $chk.Checked = $false
                     $chk.AutoCheck = $true
@@ -11437,7 +11437,7 @@ function Refresh-DeviceUI {
         $maskValue = $ctrls.MaskValue
         $maskValue.Text = $displayVal
         $maskValue.ForeColor = [System.Drawing.Color]::FromArgb(255,100,45)
-        
+
         if ($device.Category -eq "Network") {
             $msiPath = Get-NetworkAdapterMSIRegistryPath $device
         } else {
@@ -11473,7 +11473,7 @@ function Refresh-DeviceUI {
             $policy = Get-CurrentDevicePolicy $policyReadPath
             $ctrls.PolicyCombo.SelectedIndex = $policy
 
-        $enableAffinity = ($policy -eq 4)  
+        $enableAffinity = ($policy -eq 4)
         foreach ($chk in $ctrls.CheckBoxes) {
             $chk.AutoCheck = $enableAffinity
             $chk.Enabled   = $true
@@ -11512,7 +11512,7 @@ function Backup-DeviceSettings {
     $logicalCount = [Environment]::ProcessorCount
     $keyPath = "HKLM:\System\CurrentControlSet\Control\Session Manager\kernel"
     $valueName = "ReservedCpuSets"
-    
+
     try {
         if (Test-Path $keyPath) {
             $val = Get-ItemProperty -Path $keyPath -Name $valueName -ErrorAction SilentlyContinue
@@ -11534,7 +11534,7 @@ function Backup-DeviceSettings {
                        $device.Role
                    }
             PNPID = $null
-            RegistryPath = Format-RegistryPathForDisplay $device.RegistryPath  
+            RegistryPath = Format-RegistryPathForDisplay $device.RegistryPath
             ClassPath = Format-RegistryPathForDisplay $device.RegistryPath
             ConfigPath = if ($device.PSObject.Properties.Name -contains 'ConfigPath' -and $device.ConfigPath) { Format-RegistryPathForDisplay $device.ConfigPath } else { $null }
             Affinity = $null
@@ -11563,15 +11563,15 @@ function Backup-DeviceSettings {
             $affinityPath = $device.RegistryPath
             $currentAffinity = Get-CurrentAffinity $affinityPath $true
             $deviceData.Affinity = $currentAffinity
-            
+
             try {
                 $deviceData.NumRssQueues = Get-CurrentNumRssQueues -registryPath $affinityPath
                 $relativePath = Get-RelativeRegistryPath $affinityPath
                 $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($relativePath, $false)
                 if ($regKey -ne $null) {
                     $value = $regKey.GetValue("*RssBaseProcNumber", $null)
-                    if ($value -ne $null) { 
-                        $deviceData.RssBaseProcNumber = $value 
+                    if ($value -ne $null) {
+                        $deviceData.RssBaseProcNumber = $value
                     }
                 }
             } catch { }
@@ -11654,12 +11654,12 @@ function Backup-DeviceSettings {
     }
 
     $backupFile = Get-DeviceTweakerBackupPath -ForWrite
-    
+
     $jsonContent = $backupData | ConvertTo-Json -Depth 10
     $backupDirectory = Split-Path -Parent $backupFile
     if (-not [System.IO.Directory]::Exists($backupDirectory)) { [void][System.IO.Directory]::CreateDirectory($backupDirectory) }
     $jsonContent | Out-File -LiteralPath $backupFile -Encoding UTF8 -Force
-    
+
     return $backupFile
 }
 
@@ -11667,7 +11667,7 @@ function Restore-DeviceSettings {
     param(
         [string]$backupFile
     )
-    
+
     if ([string]::IsNullOrWhiteSpace($backupFile)) {
         $backupFile = Get-DeviceTweakerBackupPath -ForRead
     }
@@ -11698,7 +11698,7 @@ function Restore-DeviceSettings {
 
         Write-Host "  RESERVED CPU SETS" -ForegroundColor White
         Write-Host ("  " + ('-' * 64)) -ForegroundColor DarkGray
-        
+
         if ($backupData.ReservedCpuSets) {
             $keyPath = "HKLM:\System\CurrentControlSet\Control\Session Manager\kernel"
             $valueName = "ReservedCpuSets"
@@ -11710,7 +11710,7 @@ function Restore-DeviceSettings {
                 }
             }
             $rsStr = if ($rsCores.Count -gt 0) { $rsCores -join ', ' } else { "(empty mask)" }
-            
+
             try {
                 if (-not (Test-Path $keyPath)) {
                     New-Item -Path $keyPath -Force | Out-Null
@@ -11766,11 +11766,11 @@ function Restore-DeviceSettings {
                     break
                 }
             }
-            
+
             if (-not $matchingDevice) {
                 foreach ($device in $deviceList) {
                     $devRegDisplay = Format-RegistryPathForDisplay $device.RegistryPath
-                    if ($device.Category -eq $deviceBackup.Category -and 
+                    if ($device.Category -eq $deviceBackup.Category -and
                         $devRegDisplay -eq $deviceBackup.RegistryPath) {
                         $matchingDevice = $device
                         break
@@ -11780,7 +11780,7 @@ function Restore-DeviceSettings {
 
             if (-not $matchingDevice) {
                 foreach ($device in $deviceList) {
-                    if ($device.DisplayName -eq $deviceBackup.DisplayName -and 
+                    if ($device.DisplayName -eq $deviceBackup.DisplayName -and
                         $device.Category -eq $deviceBackup.Category) {
                         $matchingDevice = $device
                         break
@@ -11881,7 +11881,7 @@ function Restore-DeviceSettings {
                             if ($cleared) {
                                 Write-Host ("      {0} : {1}" -f "IRQ Policy".PadRight($pad1), "Cleared ASO (backup had none), DevicePolicy=$restoredPolicy") -ForegroundColor Yellow
                             } else {
-                                Write-Host ("      {0} : {1}" -f "IRQ Policy".PadRight($pad1), "DevicePolicy=$restoredPolicy (no ASO change needed)") 
+                                Write-Host ("      {0} : {1}" -f "IRQ Policy".PadRight($pad1), "DevicePolicy=$restoredPolicy (no ASO change needed)")
                             }
                         }
                     } catch { }
@@ -11991,7 +11991,7 @@ function Restore-DeviceSettings {
             } else {
                 $msiPath = $matchingDevice.RegistryPath
             }
-            
+
             $msgLimit = $deviceBackup.MessageLimit
             if ($msgLimit -eq "") { $msgLimit = "Unlimited" }
             $msiLabel = if ($deviceBackup.MSIEnabled -eq 1 -or $deviceBackup.MSIEnabled -eq $true) { "Enabled" } else { "Disabled" }
@@ -12030,7 +12030,7 @@ function Restore-DeviceSettings {
 
         $guiRefreshOk = $false
         try { Refresh-DeviceUI; $guiRefreshOk = $true } catch { }
-        
+
         $rsRefreshOk = $false
         try {
             $reservedArr = script:Get-ReservedCoresLocal -count ([Environment]::ProcessorCount)
@@ -12177,8 +12177,8 @@ function Get-CpuCheckboxMetrics {
     param(
         [int]$CpuNumber,
         [System.Drawing.Font]$Font,
-        [int]$CheckIndicatorWidth = 17,   
-        [int]$LabelGap            = -3    
+        [int]$CheckIndicatorWidth = 17,
+        [int]$LabelGap            = -3
     )
     $text = "CPU $CpuNumber"
     $sz   = [System.Windows.Forms.TextRenderer]::MeasureText($text, $Font)
@@ -12320,7 +12320,7 @@ try {
 }
 $form.Text = "DEVICE-TWEAKER"
 $cppcFormWidth = if ($script:cppcEnabled) { 835 } else { 827 }
-$form.Size = [System.Drawing.Size]::new($cppcFormWidth,1000)  
+$form.Size = [System.Drawing.Size]::new($cppcFormWidth,1000)
 $form.StartPosition = "CenterScreen"
 $form.AutoScroll = $false
 $form.KeyPreview = $true
@@ -12356,21 +12356,21 @@ function Show-DarkMessageBox {
         [System.Windows.Forms.MessageBoxIcon]$Icon = [System.Windows.Forms.MessageBoxIcon]::Information
     )
 
-    $padLeft        = 24          
-    $padRight       = 10          
-    $padTop         = 22          
-    $padBottom      = 10          
-    $iconAreaWidth  = 48          
-    $iconTextGap    = 14          
-    $btnHeight      = 32          
-    $btnWidth       = 92          
-    $btnGap         = 10          
-    $btnAreaPadTop  = 16          
-    $sepHeight      = 1           
-    $sepPadTop      = 16          
-    $minFormWidth   = 320         
-    $maxFormWidth   = 720         
-    $minMsgHeight   = 20          
+    $padLeft        = 24
+    $padRight       = 10
+    $padTop         = 22
+    $padBottom      = 10
+    $iconAreaWidth  = 48
+    $iconTextGap    = 14
+    $btnHeight      = 32
+    $btnWidth       = 92
+    $btnGap         = 10
+    $btnAreaPadTop  = 16
+    $sepHeight      = 1
+    $sepPadTop      = 16
+    $minFormWidth   = 320
+    $maxFormWidth   = 720
+    $minMsgHeight   = 20
 
     $msgFont  = $script:fontCache10
     $formFont = $script:fontCache10
@@ -12567,7 +12567,7 @@ function Show-DarkMessageBox {
     return $script:darkMsgResult
 }
 
-$base64Icon = "AAABAAEAMDAAAAEACACoDgAAFgAAACgAAAAwAAAAYAAAAAEACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIiIiAEdHRwBtbW0AmZmZAMXFxQD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEGBgYGBgYGBgYGBgYCAAABBgYGBgYGBgYGBgYGAgAAAAMGBgYGBgYGBgYEAAAAAAEGBgYGBgYGBgYGBgYCAAABBgYGBgYGBgYGBgYGAgAAAQYGBgYGBgYGBgYGAwAAAAEGBgQCAgICAgICAgIBAAABBgYEAgICAgICAgICAQAAAgYGAgICAgICAgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAEBgYGBgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAEBgYGBgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAABAgICAgICAQAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAAAAAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAAAAAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAgICAgICAgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAQYGBgYGBgYGBgYGAwAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAAMGBgYGBgYGBgYEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" 
+$base64Icon = "AAABAAEAMDAAAAEACACoDgAAFgAAACgAAAAwAAAAYAAAAAEACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIiIiAEdHRwBtbW0AmZmZAMXFxQD///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEGBgYGBgYGBgYGBgYCAAABBgYGBgYGBgYGBgYGAgAAAAMGBgYGBgYGBgYEAAAAAAEGBgYGBgYGBgYGBgYCAAABBgYGBgYGBgYGBgYGAgAAAQYGBgYGBgYGBgYGAwAAAAEGBgQCAgICAgICAgIBAAABBgYEAgICAgICAgICAQAAAgYGAgICAgICAgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAEBgYGBgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAEBgYGBgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAABAgICAgICAQAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAAAAAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAAAAAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAAAAAAAAAAUGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAgYGAgICAgICAgYGBAAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAQYGBgYGBgYGBgYGAwAAAAEGBgIAAAAAAAAAAAAAAAABBgYCAAAAAAAAAAAAAAAAAAMGBgYGBgYGBgYEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 $iconBytes = [Convert]::FromBase64String($base64Icon)
 $stream = [System.IO.MemoryStream]::new($iconBytes, $false)
@@ -12593,10 +12593,10 @@ if ($script:SwitchRealHyperThreadStatus) {
     $script:htEnabled = -not $script:htEnabled
     Write-Host "[HT][DEBUG] SwitchRealHyperThreadStatus: htEnabled inverted to $($script:htEnabled) (logical=$logicalCount, physical=$physicalCount)" -ForegroundColor Magenta
 }
-if ($script:htEnabled) { 
+if ($script:htEnabled) {
     $htStatus = "On"
     $htColor = $script:colOrange
-} else { 
+} else {
     $htStatus = "Off"
     $htColor = $script:colOrange
 }
@@ -12778,7 +12778,7 @@ $panel.Controls.Add($lblHTStatus)
 
 $script:isHeteroCpu = (-not $script:CoreMapIsHomogeneous) -or ($script:ecoresdebug -and $script:debugECoreIndices.Count -gt 0)
 
-$_statusSep = [char]0x2502  
+$_statusSep = [char]0x2502
 $_statusFont = $script:fontCache22
 $_statusTop  = $lblTitlePart1.Bottom + 26
 $_sepGap     = 8
@@ -13110,14 +13110,14 @@ $btnReset.Add_Click({
     }
 
     Write-Host ("  Backup file selected  : {0}" -f $backupFile) -ForegroundColor DarkGray
-    
+
     $result = Show-DarkMessageBox -Message "Are you sure you want to restore settings from backup?`nThis will overwrite all current settings.`n`nBackup file:`n$backupFile" -Title "Confirm Restore" -Buttons YesNo -Icon Warning
-    
+
     if ($result -eq [System.Windows.Forms.DialogResult]::Yes) {
         $btnReset.Enabled = $false
         $btnReset.Text = "Restoring..."
         $btnReset.Refresh()
-        
+
         try {
             $success = Measure-Function 'Restore-DeviceSettings' { Restore-DeviceSettings -backupFile $backupFile }
             if ($success) {
@@ -13514,7 +13514,7 @@ function Create-DeviceGroupBox($device, [int]$topPosition) {
 
         $bodyTopOffset = [Math]::Max(0, $_usbEndpointLastBottom + 6 - 20)
     }
-    
+
     $affPanel = [System.Windows.Forms.Panel]::new()
     $affPanel.SuspendLayout()
     $affPanel.BackColor = $script:colBlack
@@ -13525,14 +13525,14 @@ function Create-DeviceGroupBox($device, [int]$topPosition) {
     $affPanel.AutoScroll = $true
     $affPanel.Font = $script:fontCache11
     $groupBox.Controls.Add($affPanel)
-    
-        
+
+
     $coreCount = $script:cachedLogicalCount
     $checkboxFont = $script:fontCache9
     $pCoreColor = $script:colLightGray
     $eCoreColor = $script:colECoreBlue
     $checkboxBackColor = $script:colBlack
-    
+
     $checkboxesList    = [System.Collections.Generic.List[System.Windows.Forms.CheckBox]]::new()
     $localCppcLabelsList = [System.Collections.Generic.List[System.Windows.Forms.Label]]::new()
     $affPanelControls  = [System.Collections.Generic.List[System.Windows.Forms.Control]]::new()
@@ -13603,7 +13603,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $localCppcLabels = $localCppcLabelsList.ToArray()
 
     Add-SmtSetOverlays -TargetPanel $affPanel -Checkboxes $checkboxes -CppcLabels $localCppcLabels
-    
+
     $lblMask = [System.Windows.Forms.Label]::new()
     $lblMask.AutoSize = $true
     $lblMask.Left = 7
@@ -13612,7 +13612,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $lblMask.ForeColor = $script:colLightGray
     $lblMask.Font = $script:fontCache11
     $groupBox.Controls.Add($lblMask)
-    
+
     if ($uiState) {
         $affinityPath = $uiState.AffinityPath
         $initialValue = [string]$uiState.InitialAffinity
@@ -13629,15 +13629,15 @@ $chk.Add_MouseLeave($_hoverBlock)
         $initialValue = Get-CurrentAffinity $affinityPath ($device.Category -eq "Network" -and $device.Role -eq "NDIS")
     }
     if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
-        try { 
-            $selectedBase = [Convert]::ToInt32($initialValue,16) 
-        } catch { 
-            $selectedBase = -1 
+        try {
+            $selectedBase = [Convert]::ToInt32($initialValue,16)
+        } catch {
+            $selectedBase = -1
         }
-        
+
         $numQueues = Get-CurrentNumRssQueues -registryPath $device.RegistryPath
         if (-not $numQueues -or $numQueues -lt 1) { $numQueues = 1 }
-        
+
         $selectedSet = [System.Collections.ArrayList]::new()
         if ($selectedBase -ge 0) {
             for ($i = 0; $i -lt $numQueues; $i++) {
@@ -13645,7 +13645,7 @@ $chk.Add_MouseLeave($_hoverBlock)
                 $selectedSet.Add($coreIndex) | Out-Null
             }
         }
-        
+
         foreach ($chk in $checkboxes) {
             $coreNum = [int]$chk.Tag
             $chk.Checked = $selectedSet.Contains($coreNum)
@@ -13675,17 +13675,17 @@ $chk.Add_MouseLeave($_hoverBlock)
     $lblMaskValue.ForeColor = $script:colOrange
     $lblMaskValue.Font = $script:fontCache11
     $groupBox.Controls.Add($lblMaskValue)
-    
+
     $msiPanel = [System.Windows.Forms.Panel]::new()
     $msiPanel.SuspendLayout()
     $msiPanel.Width = 282
-    $msiPanel.Height = if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") { 165 } else { 163 }    
-    $msiPanel.Left = $groupBox.Width - $msiPanel.Width - 5  
+    $msiPanel.Height = if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") { 165 } else { 163 }
+    $msiPanel.Left = $groupBox.Width - $msiPanel.Width - 5
     $msiPanel.Top = 20 + $bodyTopOffset
     $msiPanel.BorderStyle = "FixedSingle"
     $msiPanel.BackColor = $script:colBlack
     $groupBox.Controls.Add($msiPanel)
-    
+
     $_msiPanelCtrls = [System.Collections.Generic.List[System.Windows.Forms.Control]]::new(10)
     $_ddlStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     $_drawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed
@@ -13700,7 +13700,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $lblMSI.ForeColor = $script:colLightGray
     $lblMSI.Font = $script:fontCache11
     $_msiPanelCtrls.Add($lblMSI)
-    
+
     $cboMSI = [System.Windows.Forms.ComboBox]::new()
     $cboMSI.Left = 150
     $cboMSI.Top = 5
@@ -13717,7 +13717,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $cboMSI.Add_DropDown($_comboDD)
     $cboMSI.Add_DropDownClosed($_comboDDC)
     $_msiPanelCtrls.Add($cboMSI)
-    
+
     $lblMsg = [System.Windows.Forms.Label]::new()
     $lblMsg.Text = "MSI Limit:"
     $lblMsg.AutoSize = $true
@@ -13725,7 +13725,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $lblMsg.Top = $lblMSI.Bottom + 20
     $lblMsg.Font = $script:fontCache11
     $_msiPanelCtrls.Add($lblMsg)
-    
+
     $msgLimitBox = [System.Windows.Forms.TextBox]::new()
     $msgLimitBox.Left = 150
     $msgLimitBox.Top = $lblMSI.Bottom + 17
@@ -13735,7 +13735,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $msgLimitBox.ForeColor = $script:colLightGray
     $msgLimitBox.Font = $script:fontCache12
     $_msiPanelCtrls.Add($msgLimitBox)
-    
+
     $lblPri = [System.Windows.Forms.Label]::new()
     $lblPri.Text = "IRQ Priority:"
     $lblPri.AutoSize = $true
@@ -13743,7 +13743,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $lblPri.Top = $lblMsg.Bottom + 20
     $lblPri.Font = $script:fontCache11
     $_msiPanelCtrls.Add($lblPri)
-    
+
     $cboPriority = [System.Windows.Forms.ComboBox]::new()
     $cboPriority.Left = 150
     $cboPriority.Top = $lblMsg.Bottom + 15
@@ -13761,7 +13761,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $cboPriority.Add_DropDown($_comboDD)
     $cboPriority.Add_DropDownClosed($_comboDDC)
     $_msiPanelCtrls.Add($cboPriority)
-    
+
     if ($uiState) {
         $msiPath = $uiState.MsiPath
         $msi = $uiState.Msi
@@ -13800,7 +13800,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $lblNumQueues.Top = $lblPri.Bottom + 15
     $lblNumQueues.Font = $script:fontCache11
     $lblNumQueues.ForeColor = $script:colLightGray
-    $lblNumQueues.Visible = $isNDIS  
+    $lblNumQueues.Visible = $isNDIS
     $_msiPanelCtrls.Add($lblNumQueues)
 
     $nudNumQueues = [System.Windows.Forms.NumericUpDown]::new()
@@ -13813,7 +13813,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $nudNumQueues.Font = $script:fontCache12
     $nudNumQueues.BorderStyle = 'FixedSingle'
     $nudNumQueues.BackColor = $script:colBlack
-    $nudNumQueues.ForeColor = $script:colLightGray  
+    $nudNumQueues.ForeColor = $script:colLightGray
     $nudNumQueues.Visible = $isNDIS
 
     $currentNumQueues = if ($uiState -and $null -ne $uiState.CurrentNumQueues) { [int]$uiState.CurrentNumQueues } else { Get-CurrentNumRssQueues -registryPath $device.RegistryPath }
@@ -13919,13 +13919,13 @@ $chk.Add_MouseLeave($_hoverBlock)
     $cboPolicy.Add_DrawItem($script:comboDrawItemBlock)
     $cboPolicy.Font = $script:fontCache12
 $cboPolicy.Items.AddRange(@(
-    "MachineDefault",   # MachineDefault 
-    "AllCloseCPU",      # AllCloseProcessors 
-    "OneCloseCPU",      # OneCloseProcessor 
-    "AllCPUInMach",     # AllProcessorsInMachine 
-    "SpecCPU",          # SpecifiedProcessors 
-    "SpreadMsgsCPU",    # SpreadMessagesAcrossAllProcessors 
-    "AllCPUInMachSt"    # AllProcessorsInMachineWhenSteered 
+    "MachineDefault",   # MachineDefault
+    "AllCloseCPU",      # AllCloseProcessors
+    "OneCloseCPU",      # OneCloseProcessor
+    "AllCPUInMach",     # AllProcessorsInMachine
+    "SpecCPU",          # SpecifiedProcessors
+    "SpreadMsgsCPU",    # SpreadMessagesAcrossAllProcessors
+    "AllCPUInMachSt"    # AllProcessorsInMachineWhenSteered
 ))
 
     $cboPolicy.Add_DropDown($_comboDD)
@@ -13934,7 +13934,7 @@ $cboPolicy.Items.AddRange(@(
 
     $_msiPanelCtrls.Add($cboPolicy)
     $msiPanel.Controls.AddRange($_msiPanelCtrls.ToArray())
-    
+
     if ($uiState) {
         $policyReadPath = $uiState.PolicyPath
         $policyValue = [int]$uiState.PolicyValue
@@ -13952,7 +13952,7 @@ $cboPolicy.Items.AddRange(@(
     } else {
         $cboPolicy.SelectedIndex = $policyValue
 
-        $enableAffinity = ($policyValue -eq 4)  
+        $enableAffinity = ($policyValue -eq 4)
         foreach ($chk in $checkboxes) {
             $chk.AutoCheck = $enableAffinity
             $chk.Enabled   = $true
@@ -13960,7 +13960,7 @@ $cboPolicy.Items.AddRange(@(
     }
 
     $cboPolicy.Add_SelectedIndexChanged({
-        $enableAffinityNow = ($this.SelectedIndex -eq 4)  
+        $enableAffinityNow = ($this.SelectedIndex -eq 4)
         $parentGroup = $this.Parent.Parent
         $dev = $parentGroup.Tag
         $ctrls = $deviceControls[$dev]
@@ -14101,7 +14101,7 @@ $groupBox.Controls.Add($lblRegPathTitle)
 
 if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contains "ConfigPath") {
     $lblRegPathTitle.Text = "Registry Paths: "
-    
+
     $lblClassPathLabel = [System.Windows.Forms.Label]::new()
     $lblClassPathLabel.AutoSize = $true
     $lblClassPathLabel.Left = 6
@@ -14110,7 +14110,7 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
     $lblClassPathLabel.Font = $script:fontCache9
     $lblClassPathLabel.ForeColor = $script:colDimGray
     $groupBox.Controls.Add($lblClassPathLabel)
-    
+
     $formattedClassPath = Format-RegistryPathForDisplay $device.RegistryPath
     $lblClassPath = [System.Windows.Forms.Label]::new()
     $lblClassPath.AutoSize = $false
@@ -14125,7 +14125,7 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
     $lblClassPath.Cursor = [System.Windows.Forms.Cursors]::Hand
     $lblClassPath.Tag = $device.RegistryPath
     $groupBox.Controls.Add($lblClassPath)
-    
+
     $lblClassPath.Add_DoubleClick({
         $regPath = $this.Tag
         try {
@@ -14141,17 +14141,17 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
             Show-DarkMessageBox -Message "Failed to open registry path: $_" -Title "Error" -Icon Error
         }
     })
-    
+
     $lblClassPath.Add_MouseEnter({
         $this.Font = $script:fontCache9U
         $this.ForeColor = $script:colBtnHover
     })
-    
+
     $lblClassPath.Add_MouseLeave({
         $this.Font = $script:fontCache9
         $this.ForeColor = $script:colOrange
     })
-    
+
     $lblConfigPathLabel = [System.Windows.Forms.Label]::new()
     $lblConfigPathLabel.AutoSize = $true
     $lblConfigPathLabel.Left = 6
@@ -14160,7 +14160,7 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
     $lblConfigPathLabel.Font = $script:fontCache9
     $lblConfigPathLabel.ForeColor = $script:colDimGray
     $groupBox.Controls.Add($lblConfigPathLabel)
-    
+
     $formattedConfigPath = Format-RegistryPathForDisplay $device.ConfigPath
     $lblConfigPath = [System.Windows.Forms.Label]::new()
     $lblConfigPath.AutoSize = $false
@@ -14175,7 +14175,7 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
     $lblConfigPath.Cursor = [System.Windows.Forms.Cursors]::Hand
     $lblConfigPath.Tag = $device.ConfigPath
     $groupBox.Controls.Add($lblConfigPath)
-    
+
     $lblConfigPath.Add_DoubleClick({
         $regPath = $this.Tag
         try {
@@ -14191,21 +14191,21 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
             Show-DarkMessageBox -Message "Failed to open registry path: $_" -Title "Error" -Icon Error
         }
     })
-    
+
     $lblConfigPath.Add_MouseEnter({
         $this.Font = $script:fontCache9U
         $this.ForeColor = $script:colBtnHover
     })
-    
+
     $lblConfigPath.Add_MouseLeave({
         $this.Font = $script:fontCache9
         $this.ForeColor = $script:colOrange
     })
-    
+
     $lblRegPath = $lblConfigPath
 } else {
     $lblRegPathTitle.Text = "Registry Path: "
-    
+
     $formattedRegistryPath = Format-RegistryPathForDisplay $device.RegistryPath
     $lblRegPath = [System.Windows.Forms.Label]::new()
     $lblRegPath.AutoSize = $false
@@ -14220,7 +14220,7 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
     $lblRegPath.Cursor = [System.Windows.Forms.Cursors]::Hand
     $lblRegPath.Tag = $device.RegistryPath
     $groupBox.Controls.Add($lblRegPath)
-    
+
     $lblRegPath.Add_DoubleClick({
         $regPath = $this.Tag
         try {
@@ -14236,12 +14236,12 @@ if ($device.Category -eq "Network" -and $device.PSObject.Properties.Name -contai
             Show-DarkMessageBox -Message "Failed to open registry path: $_" -Title "Error" -Icon Error
         }
     })
-    
+
     $lblRegPath.Add_MouseEnter({
         $this.Font = $script:fontCache9U
         $this.ForeColor = $script:colBtnHover
     })
-    
+
     $lblRegPath.Add_MouseLeave({
         $this.Font = $script:fontCache9
         $this.ForeColor = $script:colOrange
@@ -14257,10 +14257,10 @@ if ($pnpID -match '^([^_]+)(_VEN_)([^_]+)(_DEV_)([^_]+)(.*)$') {
     $devPrefix = $matches[4]
     $deviceId = $matches[5]
     $remainder = $matches[6]
-    
+
     $font = $script:fontCache11
-    $offset = -4  
-    
+    $offset = -4
+
     $lblBusType = [System.Windows.Forms.Label]::new()
     $lblBusType.Left = $currentLeft
     $lblBusType.Top = $lblPNP.Top
@@ -14270,7 +14270,7 @@ if ($pnpID -match '^([^_]+)(_VEN_)([^_]+)(_DEV_)([^_]+)(.*)$') {
     $lblBusType.AutoSize = $true
     $groupBox.Controls.Add($lblBusType)
     $currentLeft = $lblBusType.Right + $offset
-    
+
     $lblVenPrefix = [System.Windows.Forms.Label]::new()
     $lblVenPrefix.Left = $currentLeft
     $lblVenPrefix.Top = $lblPNP.Top
@@ -14280,7 +14280,7 @@ if ($pnpID -match '^([^_]+)(_VEN_)([^_]+)(_DEV_)([^_]+)(.*)$') {
     $lblVenPrefix.AutoSize = $true
     $groupBox.Controls.Add($lblVenPrefix)
     $currentLeft = $lblVenPrefix.Right + $offset
-    
+
     $lblVendorId = [System.Windows.Forms.Label]::new()
     $lblVendorId.Left = $currentLeft
     $lblVendorId.Top = $lblPNP.Top
@@ -14290,7 +14290,7 @@ if ($pnpID -match '^([^_]+)(_VEN_)([^_]+)(_DEV_)([^_]+)(.*)$') {
     $lblVendorId.AutoSize = $true
     $groupBox.Controls.Add($lblVendorId)
     $currentLeft = $lblVendorId.Right + $offset
-    
+
     $lblDevPrefix = [System.Windows.Forms.Label]::new()
     $lblDevPrefix.Left = $currentLeft
     $lblDevPrefix.Top = $lblPNP.Top
@@ -14300,7 +14300,7 @@ if ($pnpID -match '^([^_]+)(_VEN_)([^_]+)(_DEV_)([^_]+)(.*)$') {
     $lblDevPrefix.AutoSize = $true
     $groupBox.Controls.Add($lblDevPrefix)
     $currentLeft = $lblDevPrefix.Right + $offset
-    
+
     $lblDeviceId = [System.Windows.Forms.Label]::new()
     $lblDeviceId.Left = $currentLeft
     $lblDeviceId.Top = $lblPNP.Top
@@ -14310,7 +14310,7 @@ if ($pnpID -match '^([^_]+)(_VEN_)([^_]+)(_DEV_)([^_]+)(.*)$') {
     $lblDeviceId.AutoSize = $true
     $groupBox.Controls.Add($lblDeviceId)
     $currentLeft = $lblDeviceId.Right + $offset
-    
+
     if ($remainder) {
         $lblRemainder = [System.Windows.Forms.Label]::new()
         $lblRemainder.Left = $currentLeft
@@ -14387,19 +14387,19 @@ if ($device.Category -eq "USB") {
     $txtNewIMOD.Add_KeyDown({
         $currentText = $this.Text
         $selectionStart = $this.SelectionStart
-        
+
         if ($selectionStart -lt 2 -and ($_.KeyCode -eq 'Back' -or $_.KeyCode -eq 'Delete')) {
             $_.SuppressKeyPress = $true
             return
         }
-        
+
         if ($_.KeyCode -eq 'Home') {
             $this.SelectionStart = 2
             $_.SuppressKeyPress = $true
             return
         }
     })
-    
+
     $txtNewIMOD.Add_TextChanged({
         $tagInfo = if ($this.Tag -is [hashtable] -and $this.Tag.ContainsKey('OrigTag')) { $this.Tag.OrigTag } else { $this.Tag }
         $expectedCount = if ($tagInfo -is [hashtable] -and $tagInfo.ContainsKey('ExpectedCount')) { [int]$tagInfo.ExpectedCount } else { 0 }
@@ -14409,13 +14409,13 @@ if ($device.Category -eq "USB") {
             $this.SelectionStart = $this.Text.Length
         }
     })
-    
+
     $txtNewIMOD.Add_Click({
         if ($this.SelectionStart -lt 2) {
             $this.SelectionStart = 2
         }
     })
-    
+
     $txtNewIMOD.Add_GotFocus({
         if ($this.SelectionStart -lt 2) {
             $this.SelectionStart = 2
@@ -14739,7 +14739,7 @@ exit /b 0
     foreach ($device in $deviceList | Where-Object { $_.Category -eq "USB" }) {
         $ctrls = $deviceControls[$device]
         $pnpId = $ctrls.PNPID
-        
+
         if ($pnpId -match 'DEV_([0-9A-F]{4})') {
             $devId = "DEV_$($Matches[1])"
             $expectedCount = 0
@@ -14923,7 +14923,7 @@ $btnSetIMOD.Add_MouseLeave({
         PNPID         = $pnpId;
         IRQLabel      = $lblIRQ;
         IRQValueLabel = $lblIRQValue;
-        CurrentIMOD   = $lblCurrentIMOD;  
+        CurrentIMOD   = $lblCurrentIMOD;
         NewIMOD       = $txtNewIMOD;
         PolicyCombo   = $cboPolicy;
         PolicyLabel   = $lblPolicy;
@@ -14982,38 +14982,38 @@ $btnSetIMOD.Add_MouseLeave({
         IMODNsLabel   = $lblIMODns
         SecretSaveCheckbox = $chkSecretSave
     }
-    
+
     if ($btnReadIMOD -ne $null) {
         $btnReadIMOD.Add_Click({
             $device = $this.Tag
             $ctrls = $deviceControls[$device]
-            
+
             $instanceId = Split-Path -Leaf $device.RegistryPath
-            
+
             $controllers = Get-CachedUSBControllers | Where-Object {
                 $_.ConfigManagerErrorCode -ne 22
             }
-            
+
             $matchedController = $null
             foreach ($controller in $controllers) {
-                $controllerId = $controller.DeviceID -replace '\\\\', '\\'  
+                $controllerId = $controller.DeviceID -replace '\\\\', '\\'
                 if ($controllerId -match [regex]::Escape($instanceId)) {
                     $matchedController = $controller
                     break
                 }
             }
-            
+
             if (-not $matchedController) {
                 $ctrls.CurrentIMOD.Text = "Error: No matching controller"
                 return
             }
-            
+
             $imodValues = Read-ControllerIMOD $matchedController $globalDeviceAddressMap
-            
+
             Set-USBIMODControlsFromValues -ctrls $ctrls -imodValues $imodValues
         })
     }
-    
+
         $btnSetIMOD.Add_Click({
         $button = $this
         $device = $button.Tag
@@ -15110,12 +15110,12 @@ else {
         $_wTxtBox = Get-HexVectorDisplayWidth -font $script:fontCache11 -hexDigits $_nicHexDigits -valueCount $nicIMODInfo.MaxQueues -minimumWidth $_nicMinTextBoxWidth
         $_wSetBtn = 60
         $_wSaveBtn = 65
-        $_gap1 = 4    
-        $_gap2 = 10   
-        $_gap3 = 11   
-        $_gap4 = 10   
-        $_gap5 = 10   
-        $_padR = 5    
+        $_gap1 = 4
+        $_gap2 = 10
+        $_gap3 = 11
+        $_gap4 = 10
+        $_gap5 = 10
+        $_padR = 5
 
         $_worstTimeText = switch ($nicIMODInfo.Family) {
             'RealtekIntrMit'   { "Rx:1875µs/15f Tx:1875µs/15f" }
@@ -15608,7 +15608,7 @@ exit /b 0
     foreach ($chk in $checkboxes) {
         $chk.Add_CheckedChanged({
             param($sender, $e)
-            if ($script:NDISUpdating) { return } 
+            if ($script:NDISUpdating) { return }
 
             $parentGroup = $sender.Parent.Parent
             $dev = $parentGroup.Tag
@@ -15686,7 +15686,7 @@ exit /b 0
         if ($_ctrlBottom -gt $_maxBottom) { $_maxBottom = $_ctrlBottom }
     }
     $_deviceBottomPad = if ($device.Category -eq "USB" -or $device.Category -eq "Network") { 5 } else { 10 }
-    $groupBox.Height = $_maxBottom + $_deviceBottomPad   
+    $groupBox.Height = $_maxBottom + $_deviceBottomPad
 
     $groupBox.ResumeLayout($false)
     $panel.Controls.Add($groupBox)
@@ -15849,7 +15849,7 @@ exit /b 0
     foreach ($device in $deviceList | Where-Object { $_.Category -eq "USB" }) {
         $ctrls = $deviceControls[$device]
         $pnpId = $ctrls.PNPID
-        
+
         if ($pnpId -match 'DEV_([0-9A-F]{4})') {
             $devId = "DEV_$($Matches[1])"
             $expectedCount = 0
@@ -15960,16 +15960,16 @@ Measure-Function 'Build-DeviceUI' {
     foreach ($dev in $deviceList) {
         $ctrlCountBefore = $panel.Controls.Count
         Create-DeviceGroupBox $dev $script:_topPosUIBuild
-        
-        $boxHeight = 390  
+
+        $boxHeight = 390
         if ($panel.Controls.Count -gt $ctrlCountBefore) {
             $lastCtrl = $panel.Controls[$panel.Controls.Count - 1]
             if ($lastCtrl -is [System.Windows.Forms.GroupBox]) {
                 $boxHeight = $lastCtrl.Height
             }
         }
-        
-        $script:_topPosUIBuild += $boxHeight + $deviceBoxSpacing 
+
+        $script:_topPosUIBuild += $boxHeight + $deviceBoxSpacing
     }
     $panel.ResumeLayout()
     $form.ResumeLayout()
@@ -16001,7 +16001,7 @@ $btnApply.Add_Click({
         $normRoles = New-Object System.Collections.ArrayList
         foreach ($rr in $device.Roles) {
             if (-not $rr) { continue }
-            $parts = $rr -split '[\/,;]+' 
+            $parts = $rr -split '[\/,;]+'
             foreach ($pp in $parts) {
                 $tokRaw = $pp.Trim()
                 if ($tokRaw -eq '') { continue }
@@ -16144,13 +16144,13 @@ $btnApply.Add_Click({
 
         if (-not ($device.Category -eq "Network" -and $device.Role -eq "NDIS")) {
             $policyValue = $ctrls.PolicyCombo.SelectedIndex
-    
+
             if ($device.Category -eq "Network" -and $device.Role -eq "NetAdapterCx") {
                 $policyPath = Get-NetworkAdapterAffinityRegistryPath $device
             } else {
                 $policyPath = $device.RegistryPath
             }
-    
+
            $policyResult = Set-DevicePolicy $policyPath $policyValue
         }
 
@@ -16225,7 +16225,7 @@ $btnApply.Add_Click({
     $weakOccupiedCores = $weakOccupiedCores.ToArray() | Select-Object -Unique | Sort-Object
     $weakOccupiedCoresString = $weakOccupiedCores -join ','
 
-    $mouseCore = $null 
+    $mouseCore = $null
     foreach ($dev in $deviceList) {
         if ($dev.Category -eq "USB" -and $dev.Roles -contains "Mouse") {
             $ctrls = $deviceControls[$dev]
@@ -16261,7 +16261,7 @@ function Get-AutoOptRoles($device) {
         $norm = @()
         foreach ($r in $rawRoles) {
             if (-not $r) { continue }
-            $parts = $r -split '[\/,;]+' 
+            $parts = $r -split '[\/,;]+'
             foreach ($p in $parts) {
                 $t = $p.Trim()
                 if ($t -eq '') { continue }
@@ -16273,7 +16273,7 @@ function Get-AutoOptRoles($device) {
                 elseif ($lt -match '^audio$')                        { $tok = 'Audio' }
                 elseif ($lt -match 'keyboard|kbd')                   { $tok = 'Keyboard' }
                 elseif ($lt -match 'mouse|ms')                       { $tok = 'Mouse' }
-                else                                                 { $tok = $t }  
+                else                                                 { $tok = $t }
                 if (-not ($norm -contains $tok)) { $norm += $tok }
             }
         }
@@ -16694,20 +16694,6 @@ $btnAutoOpt.Add_Click({
             $applyNdisMsi = $true
         }
 
-        $script:autoNdisAffinityMode = if ($script:CLIMode -and $script:CLINdisAffinityMode) { $script:CLINdisAffinityMode } else { 'RSS' }
-        if (Test-ShouldShowNdisAffinityModeDialog $deviceList) {
-            $ownerForm = $this.FindForm()
-            $script:autoNdisAffinityMode = Show-NdisAffinityModeDialog -Title 'Auto-Optimization - NDIS Affinity Mode' -Prompt 'How should affinity be set for the NDIS network adapter?' -InitialMode $script:autoNdisAffinityMode -Owner $ownerForm
-        } elseif ($script:CLIMode -and $script:CLINdisAffinityMode) {
-            Write-Host "[CLI] Auto-Optimization NDIS affinity mode: $($script:autoNdisAffinityMode)" -ForegroundColor DarkGray
-        }
-	$hagsResult = Enable-HardwareAcceleratedGpuScheduling
-
-        $reservedCpuSetsPlan = Get-ReservedCpuSetsPlan -LogicalCount $logicalCount -AllPCores $pCoreIndicesAll -AllECores $eCoreIndicesAll -CcdSelection $ccdSelection
-        $reservedCpuSetsResult = $null
-        if ($reservedCpuSetsPlan.ShouldApply) {
-        	$reservedCpuSetsResult = Set-ReservedCpuSetsFromCoreList -Cores $reservedCpuSetsPlan.ReservedCores -LogicalCount $logicalCount -Reason $reservedCpuSetsPlan.Reason
-        }
 
         function AutoLog {
             param(
@@ -16795,6 +16781,21 @@ $btnAutoOpt.Add_Click({
             Write-Host "  (none - HT disabled or no P-core pairs found)"
         }
         Write-Host ""
+
+        $script:autoNdisAffinityMode = if ($script:CLIMode -and $script:CLINdisAffinityMode) { $script:CLINdisAffinityMode } else { 'RSS' }
+        if (Test-ShouldShowNdisAffinityModeDialog $deviceList) {
+            $ownerForm = $this.FindForm()
+            $script:autoNdisAffinityMode = Show-NdisAffinityModeDialog -Title 'Auto-Optimization - NDIS Affinity Mode' -Prompt 'How should affinity be set for the NDIS network adapter?' -InitialMode $script:autoNdisAffinityMode -Owner $ownerForm
+        } elseif ($script:CLIMode -and $script:CLINdisAffinityMode) {
+            Write-Host "[CLI] Auto-Optimization NDIS affinity mode: $($script:autoNdisAffinityMode)" -ForegroundColor DarkGray
+        }
+	$hagsResult = Enable-HardwareAcceleratedGpuScheduling
+
+        $reservedCpuSetsPlan = Get-ReservedCpuSetsPlan -LogicalCount $logicalCount -AllPCores $pCoreIndicesAll -AllECores $eCoreIndicesAll -CcdSelection $ccdSelection
+        $reservedCpuSetsResult = $null
+        if ($reservedCpuSetsPlan.ShouldApply) {
+        	$reservedCpuSetsResult = Set-ReservedCpuSetsFromCoreList -Cores $reservedCpuSetsPlan.ReservedCores -LogicalCount $logicalCount -Reason $reservedCpuSetsPlan.Reason
+        }
 
         $usedCores = @{}
         $usedSmtSets = @{}
@@ -17919,12 +17920,12 @@ $btnAutoOpt.Add_Click({
                 continue
             }
             if ($dev.Category -eq 'SSD' -or $dev.Category -eq 'HDD') {
-                $chosenMsgLimit = ""  
+                $chosenMsgLimit = ""
                 Set-DeviceMSI $msiPath 1 $chosenMsgLimit | Out-Null
                 Set-DevicePriority $msiPath 3 | Out-Null
                 continue
             }
-            $chosenMsgLimit = ""  
+            $chosenMsgLimit = ""
             Set-DeviceMSI $msiPath 1 $chosenMsgLimit | Out-Null
             Set-DevicePriority $msiPath 3 | Out-Null
         }
@@ -18118,11 +18119,11 @@ $btnAutoOpt.Add_Click({
         $weakOccupiedCores = @($weakOccupiedCores | Where-Object { $occupiedCores -notcontains [int]$_ })
 
         $scriptDir = $script:cachedScriptDir
-        
 
-       
 
-       
+
+
+
 
         $guiRefreshOk = $false
         try { Refresh-DeviceUI; $guiRefreshOk = $true } catch { }
@@ -18131,7 +18132,7 @@ $btnAutoOpt.Add_Click({
         Write-Host "  DEVICE ASSIGNMENTS" -ForegroundColor White
         Write-Host ("  " + ('-' * 64)) -ForegroundColor DarkGray
 
-        $pad1 = 22   
+        $pad1 = 22
 
         foreach ($r in $deviceResults) {
             Write-Host ""

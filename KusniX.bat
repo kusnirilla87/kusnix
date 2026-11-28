@@ -10,16 +10,16 @@ setlocal enabledelayedexpansion
 set "regKey=HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 set "valName=HideFileExt"
 
-rem Зчитуємо поточне значення
 for /f "tokens=3" %%A in ('reg query "%regKey%" /v %valName% 2^>nul ^| findstr /i "%valName%"') do (
     set "curVal=%%A"
 )
 
 if "!curVal!"=="0x1" (
-    echo now = 1. Змінюю на 0...
+    echo now = 1. changing to 0...
     reg add "%regKey%" /v %valName% /t REG_DWORD /d 0 /f
     echo restarting Explorer...
     taskkill /f /im explorer.exe
+    timeout 1 >nul
     start explorer.exe
 ) else (
     echo 0 already,not changing
@@ -27,20 +27,19 @@ if "!curVal!"=="0x1" (
 
 endlocal
 for /F "tokens=1 delims=#" %%a in ('"prompt #$E# & echo on & for %%b in (1) do rem"') do set "ESC=%%a"
-set "C_BORDER=%ESC%[38;2;51;65;85m"        :: Темно-сірий бордюр
-set "C_TITLE=%ESC%[38;2;56;189;248m%ESC%[1m"   :: Блакитний заголовок
-set "C_NUM=%ESC%[38;2;251;191;36m%ESC%[1m"     :: Жовті індекси
-set "C_TEXT=%ESC%[38;2;226;232;240m"      :: Яскравий білий текст
-set "C_MUTED=%ESC%[38;2;100;116;139m"    :: Приглушений сірий
-set "C_ACCENT=%ESC%[38;2;244;63;94m%ESC%[1m"   :: Червоний акцент
-set "C_GREEN=%ESC%[38;2;74;222;128m%ESC%[1m"   :: Зелений
-set "C_PROMPT=%ESC%[38;2;168;85;247m%ESC%[1m"  :: Фіолетовий промпт
+set "C_BORDER=%ESC%[38;2;51;65;85m"       
+set "C_TITLE=%ESC%[38;2;56;189;248m%ESC%[1m"   
+set "C_NUM=%ESC%[38;2;251;191;36m%ESC%[1m"   
+set "C_TEXT=%ESC%[38;2;226;232;240m"      :
+set "C_MUTED=%ESC%[38;2;100;116;139m"   
+set "C_ACCENT=%ESC%[38;2;244;63;94m%ESC%[1m"  
+set "C_GREEN=%ESC%[38;2;74;222;128m%ESC%[1m"  
+set "C_PROMPT=%ESC%[38;2;168;85;247m%ESC%[1m"
 set "RESET=%ESC%[0m"
 
 
 if "%1"=="admin" goto menu
 
-:: Проверка прав
 NET SESSION >nul 2>&1
 if %errorlevel% neq 0 (
     echo starting with admin...
@@ -59,7 +58,7 @@ echo			█████╔╝ ██║   ██║███████╗██
 echo			██╔═██╗ ██║   ██║╚════██║██║╚██╗██║██║     ██╔██╗ 
 echo			██║  ██╗╚██████╔╝███████║██║ ╚████║██║    ██╔╝ ██╗
 echo			╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝╚═╝    ╚═╝  ╚═╝
-echo             		        Tweaker[v1.6]
+echo             		        Tweaker[v1.72]
 echo ================================================================================
 echo.
 echo			[1] Windows Tasks Configuration
@@ -83,7 +82,7 @@ echo ===========================================================================
 set /p choice="Choose (1-6, R): "
 
 if "%choice%"=="1" goto wintasks
-if "%choice%"=="2" goto MMCSStweaks
+if "%choice%"=="2" goto MMCSSnic
 if "%choice%"=="3" goto diskclean
 if "%choice%"=="4" goto netadapter
 if "%choice%"=="5" goto interrupts
@@ -158,10 +157,13 @@ timeout /t 1 > nul
 goto wintasks
 
 
+:MMCSSnic
+cls
+call "C:\kusnix\mmcss\checknic.bat"
+
 
 :MMCSStweaks
 cls
-call C:\kusnix\mmcss\checknic.bat
 echo If your network adapter driver (Wifi,Ethernet) is NDIS-based
 echo.
 echo - Apply the Optimized-MMCSS-Settings.reg file
@@ -187,17 +189,14 @@ echo [3] Enable-MMCSS.reg
 echo [4] Audio-Stutters-Fix.reg
 echo [M] Головне меню
 set /p choice=: 
-if "%choice%"=="1" start "" "c:\kusnix\mmcss\optmmcss.bat" 
+if "%choice%"=="1" start "" "c:\kusnix\mmcss\optmmcss.bat"
 if "%choice%"=="2" start "" "c:\kusnix\mmcss\dismmcss.bat" 
 if "%choice%"=="3" start "" "c:\kusnix\mmcss\enmmcss.bat" 
 if "%choice%"=="4" start "" "c:\kusnix\mmcss\audiofixmmcss.bat" 
-if "%choice%"=="m" goto menu
+if /i "%choice%"=="m" goto menu
 echo ...
 timeout /t 1 > nul
 goto MMCSStweaks
-pause
-goto menu
-
 :diskclean
 cls
 for /L %%i in (1, 1, 27) do echo.
@@ -380,7 +379,7 @@ if "%choice%"=="14" start "" "c:\kusnix\revertpage\rthdd" & goto revert
 if "%choice%"=="15" start "" "c:\kusnix\revertpage\rteol" & goto revert
 if "%choice%"=="16" start "" "c:\kusnix\revertpage\rsysrespon" & goto revert
 if "%choice%"=="17" start "" "c:\kusnix\revertpage\rrestorage" & goto revert
-if "%choice%"=="18" start "" "c:\kusnix\revertpage\rlockinro" & goto revert
+if "%choice%"=="18" start "" "c:\kusnix\interrupts\lockinro" & goto revert
 if "%choice%"=="19" start "" "c:\kusnix\revertpage\rcrossdevice" & goto revert
 if "%choice%"=="20" start "" "c:\kusnix\revertpage\fso.reg" & goto revert
 if "%choice%"=="a" start "" "c:\kusnix\revertpage\rall_tweaks" & goto revert
