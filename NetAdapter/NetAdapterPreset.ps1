@@ -1,33 +1,26 @@
 ﻿#requires -RunAsAdministrator
 # =====================================================================
 #  NetAdapterPreset.ps1
-#  Auto-detects wired/Wi-Fi + Intel/Realtek and applies presets of
-#  advanced properties (Advanced Properties).
+#  Auto-detects Ethernet/Wi-Fi + Intel/Realtek and applies presets of
+#  Advanced Properties. Also: DNS benchmark and a network-components cleaner.
 #
-#  Profiles:  1) Home (laptop or PC, plugged in)   2) Work laptop
-#             3) Gaming PC/laptop (low ping)       4) Maximum battery life
-#             5) Maximum speed (throughput)
+#  MAIN MENU
+#    1) Presets     - one page: target (Auto / Manual / Both) + preset
+#    2) DNS         - benchmark the built-in server list and apply the fastest
+#    3) Components  - switch LLDP / LLTD / QoS / IPv6 ... on/off (with a guide)
 #
-#  Modes:
-#    A) Auto   - detects the active adapter and its type by itself
-#    B) Manual - shows a list of all adapters, you pick the one you need
-#    C) Both   - applies the preset to Ethernet and Wi-Fi at the same time
-#    D) DNS    - benchmarks the servers from DnsJumper.ini (like DNS Jumper)
-#                and applies the fastest one (or the one you choose)
-#
-#  What every preset run does:
-#    * per-adapter Advanced Properties of the chosen profile (validated
-#      against the values the driver really accepts)
-#    * global NETWORK-TWEAKS (RSC on, packet coalescing filter off)
-#    * Home        : adapter advanced properties reset to driver defaults, then
-#                     every power-saving option switched OFF (mains power assumed)
-#    * Work laptop  : every power-saving option enabled
-#    * Gaming PC    : low ping + OPTIMIZE-NETWORKING.reg (applied to the REAL adapter
-#                     key, not to a hard-coded \0002) and the global NDIS tweaks
-#    * Max battery : Work laptop + wake-ups off, lowest TX power, fewer RSS queues
-#    * Max speed   : power saving off, widest channels, max TX power, max buffers/RSS
+#  PRESETS  (before EVERY preset everything is reset to driver defaults)
+#    1) Home             power saving OFF, offloads/RSS ON, flow control + moderation ON
+#    2) Work laptop      Home + SOME power saving (EEE, Green Ethernet, SIPS)
+#    3) Gaming           offloads/RSS/LSO/VLAN ON, flow control + moderation OFF
+#    4) Optimal gaming   Gaming preset, but Interrupt Moderation ON
+#    5) Max battery      Work laptop + no wake-ups, lowest TX power
+#    6) Max speed        power saving OFF, widest channels, max buffers
 #    Special values in the tables: @LOW / @HIGH (by driver display name),
 #    @MAXNUM (largest value the driver allows), @WIDEST (widest channel width)
+#
+#  The script changes ONLY the adapters' own settings - no global network
+#  tweaks (RSC, packet coalescing filter, NDIS\Parameters, .reg).
 # =====================================================================
 
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -35,19 +28,72 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 Set-StrictMode -Off
 $origEAP = $ErrorActionPreference
 
+function Write-BannerRow {
+    param([string]$Text, [string]$Color)
+    $padded = $Text.PadRight(76)
+    Write-Host "║" -ForegroundColor DarkCyan -NoNewline
+    Write-Host $padded -ForegroundColor $Color -NoNewline
+    Write-Host "║" -ForegroundColor DarkCyan
+}
+
 function Write-Banner {
-    $line = "═" * 71
     Write-Host ""
-    Write-Host $line -ForegroundColor DarkCyan
-    Write-Host "   N E T   A D A P T E R   P R E S E T   M A N A G E R" -ForegroundColor Cyan
-    Write-Host "   Intel / Realtek  •  Ethernet / Wi-Fi  •  Advanced Properties  •  DNS" -ForegroundColor DarkGray
-    Write-Host $line -ForegroundColor DarkCyan
+    Write-Host ("╔" + ("═" * 76) + "╗") -ForegroundColor DarkCyan
+    Write-BannerRow "   N E T   A D A P T E R   P R E S E T   M A N A G E R" "Cyan"
+    Write-BannerRow "   Intel / Realtek  •  Ethernet / Wi-Fi  •  Presets  •  DNS  •  Components" "DarkGray"
+    Write-Host ("╚" + ("═" * 76) + "╝") -ForegroundColor DarkCyan
+}
+
+function Show-Screen {
+    Clear-Host
+    Write-Banner
 }
 
 function Write-Head($t) {
     Write-Host ""
-    Write-Host ("┌─ {0} " -f $t) -ForegroundColor Cyan -NoNewline
-    Write-Host ("─" * [Math]::Max(1, 66 - $t.Length)) -ForegroundColor DarkCyan
+    Write-Host ("  ┌─ {0} " -f $t) -ForegroundColor Cyan -NoNewline
+    Write-Host ("─" * [Math]::Max(1, 71 - $t.Length)) -ForegroundColor DarkCyan
+}
+
+function Write-Section {
+    param([string]$Text)
+    Write-Host ""
+    Write-Host ("   ── {0} " -f $Text) -ForegroundColor DarkCyan -NoNewline
+    Write-Host ("─" * [Math]::Max(1, 60 - $Text.Length)) -ForegroundColor DarkGray
+}
+
+function Write-MenuItem {
+    param([string]$Key, [string]$Text, [string]$Note = "", [string]$Color = "White")
+    Write-Host "    [" -ForegroundColor DarkGray -NoNewline
+    Write-Host $Key -ForegroundColor Yellow -NoNewline
+    Write-Host "] " -ForegroundColor DarkGray -NoNewline
+    Write-Host ("{0,-22}" -f $Text) -ForegroundColor $Color -NoNewline
+    if ($Note) { Write-Host $Note -ForegroundColor DarkGray } else { Write-Host "" }
+}
+
+function Read-Choice {
+    Write-Host ""
+    return ([string](Read-Host "  Your choice")).Trim()
+}
+
+function Wait-AnyKey {
+    Write-Host ""
+    Write-Host "  Press any key to continue..." -ForegroundColor Cyan
+    $null = [System.Console]::ReadKey($true)
+}
+
+function Write-Wrapped {
+    param([string]$Text, [int]$Indent = 6, [int]$Width = 76, [string]$Color = "Gray")
+    $line = ""
+    foreach ($w in ($Text -split '\s+')) {
+        if ($line -and (($line.Length + $w.Length + 1) -gt $Width)) {
+            Write-Host ((" " * $Indent) + $line) -ForegroundColor $Color
+            $line = $w
+        } else {
+            $line = if ($line) { "$line $w" } else { $w }
+        }
+    }
+    if ($line) { Write-Host ((" " * $Indent) + $line) -ForegroundColor $Color }
 }
 
 function Write-Sub($t, $color = "Gray") {
@@ -100,15 +146,6 @@ function Resolve-SpecialValue {
     return $null
 }
 
-function Write-Status {
-    param([string]$Tag, [string]$Color, [string]$Text, [string]$Comment = "")
-    Write-Host "   [" -ForegroundColor DarkGray -NoNewline
-    Write-Host $Tag -ForegroundColor $Color -NoNewline
-    Write-Host "] " -ForegroundColor DarkGray -NoNewline
-    Write-Host $Text -ForegroundColor White -NoNewline
-    if ($Comment) { Write-Host ("  " + $Comment) -ForegroundColor DarkGray } else { Write-Host "" }
-}
-
 function Set-Prop {
     param(
         [string]$Adapter,
@@ -118,7 +155,7 @@ function Set-Prop {
     )
     $prop = Get-NetAdapterAdvancedProperty -Name $Adapter -RegistryKeyword $Keyword -ErrorAction SilentlyContinue
     if (-not $prop) {
-        Write-Status "SKIP" "Yellow" ("{0,-28} (property not present on this adapter)" -f $Keyword)
+        Write-Status "SKIP" "Yellow" ("{0,-28} (not present on this adapter)" -f $Keyword)
         return
     }
     if ($Value.StartsWith("@")) {
@@ -253,6 +290,20 @@ function Get-AdapterDriverType {
 # ---------------------------------------------------------------------
 # Nice info card for the found/selected adapter
 # ---------------------------------------------------------------------
+function Write-CardRow {
+    param([string]$Label, [string]$Value, [string]$Color = "White", [string]$Note = "")
+    $lab = "{0,-12}" -f $Label
+    $max = 57
+    if ($Value.Length -gt $max) { $Value = $Value.Substring(0, $max - 1) + "…" }
+    if (($Value.Length + $Note.Length) -gt $max) { $Note = "" }
+    $pad = " " * [Math]::Max(0, $max - $Value.Length - $Note.Length)
+    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
+    Write-Host $lab -ForegroundColor Gray -NoNewline
+    Write-Host $Value -ForegroundColor $Color -NoNewline
+    Write-Host $Note -ForegroundColor DarkGray -NoNewline
+    Write-Host ($pad + " ┃") -ForegroundColor DarkGray
+}
+
 function Show-AdapterCard {
     param($Adapter)
 
@@ -265,59 +316,25 @@ function Show-AdapterCard {
     $vendorColor = if ($vendor -eq "Intel") { "Cyan" } elseif ($vendor -eq "Realtek") { "Yellow" } else { "Red" }
     $statusColor = if ($Adapter.Status -eq "Up") { "Green" } else { "DarkYellow" }
     $drvColor    = if ($driverType -eq "NetAdapterCx") { "Green" } elseif ($driverType -eq "NDIS") { "DarkCyan" } else { "DarkGray" }
+    $drvNote     = if ($driverType -eq "NetAdapterCx") { "  (modern, full property support)" } elseif ($driverType -eq "NDIS") { "  (classic NDIS)" } else { "" }
+    $kindTxt     = if ($kind -eq "WiFi") { "Wi-Fi" } else { "Ethernet" }
+    $regTxt      = if ($regPath) { "…\" + (($regPath -split '\\')[-1]) } else { "could not be determined" }
 
     Write-Host ""
-    Write-Host "  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓" -ForegroundColor DarkGray
+    Write-Host ("  ┏" + ("━" * 71) + "┓") -ForegroundColor DarkGray
     Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "ADAPTER FOUND" -ForegroundColor White -NoNewline
-    Write-Host (" " * 49) -NoNewline
+    Write-Host ("ADAPTER".PadRight(70)) -ForegroundColor White -NoNewline
     Write-Host "┃" -ForegroundColor DarkGray
-    Write-Host "  ┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫" -ForegroundColor DarkGray
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Name        : " -ForegroundColor Gray -NoNewline
-    Write-Host $Adapter.Name -ForegroundColor White
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Description : " -ForegroundColor Gray -NoNewline
-    Write-Host $Adapter.InterfaceDescription -ForegroundColor DarkCyan
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Status      : " -ForegroundColor Gray -NoNewline
-    Write-Host $Adapter.Status -ForegroundColor $statusColor
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Link type   : " -ForegroundColor Gray -NoNewline
-    Write-Host $kind -ForegroundColor $kindColor
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Vendor      : " -ForegroundColor Gray -NoNewline
-    Write-Host $vendor -ForegroundColor $vendorColor
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Driver type : " -ForegroundColor Gray -NoNewline
-    Write-Host $driverType -ForegroundColor $drvColor -NoNewline
-    if ($driverType -eq "NetAdapterCx") {
-        Write-Host "  (modern, full Advanced Properties support)" -ForegroundColor DarkGray
-    } elseif ($driverType -eq "NDIS") {
-        Write-Host "  (classic NDIS driver)" -ForegroundColor DarkGray
-    } else {
-        Write-Host ""
-    }
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Speed       : " -ForegroundColor Gray -NoNewline
-    Write-Host $Adapter.LinkSpeed -ForegroundColor White
-
-    Write-Host "  ┃ " -ForegroundColor DarkGray -NoNewline
-    Write-Host "Registry    : " -ForegroundColor Gray -NoNewline
-    if ($regPath) {
-        Write-Host $regPath -ForegroundColor DarkYellow
-    } else {
-        Write-Host "could not be determined" -ForegroundColor DarkGray
-    }
-
-    Write-Host "  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛" -ForegroundColor DarkGray
+    Write-Host ("  ┣" + ("━" * 71) + "┫") -ForegroundColor DarkGray
+    Write-CardRow "Name"       $Adapter.Name White
+    Write-CardRow "Description" $Adapter.InterfaceDescription DarkCyan
+    Write-CardRow "Status"      ([string]$Adapter.Status) $statusColor
+    Write-CardRow "Type"        $kindTxt $kindColor
+    Write-CardRow "Vendor"      $vendor $vendorColor
+    Write-CardRow "Driver"      $driverType $drvColor $drvNote
+    Write-CardRow "Link speed"  ([string]$Adapter.LinkSpeed) White
+    Write-CardRow "Registry"    $regTxt DarkYellow
+    Write-Host ("  ┗" + ("━" * 71) + "┛") -ForegroundColor DarkGray
 }
 
 # ---------------------------------------------------------------------
@@ -361,7 +378,10 @@ $Presets.Intel.Ethernet = @{
         "EnablePME"               = @("1","Enable PME Enabled")
         "*FlowControl"            = @("3","Enabled")
         "*InterruptModeration"    = @("1","Enabled")
-        "*RssBaseProcNumber"      = @("0","Maximum RSS queues 1/2")
+        "*RssBaseProcNumber"      = @("0","RSS base processor 0")
+        "*NumRssQueues"           = @("1","1 RSS queue (fewer cores woken)")
+        "*PMARPOffload"           = @("1","ARP offload Enabled (CPU not woken)")
+        "*PMNSOffload"            = @("1","NS offload Enabled (CPU not woken)")
     }
     MaxBattery = @{
         "ReduceSpeedOnPowerDown"  = @("1","Enabled")
@@ -381,6 +401,8 @@ $Presets.Intel.Ethernet = @{
         "*InterruptModeration"    = @("1","Enabled (fewer CPU wake-ups)")
         "ITR"                     = @("65535","Adaptive")
         "*NumRssQueues"           = @("1","1 RSS queue (fewer cores woken)")
+        "*PMARPOffload"           = @("1","ARP offload Enabled (CPU not woken)")
+        "*PMNSOffload"            = @("1","NS offload Enabled (CPU not woken)")
     }
     MaxSpeed = @{
         "ReduceSpeedOnPowerDown"  = @("0","Disabled")
@@ -407,6 +429,7 @@ $Presets.Intel.Ethernet = @{
         "*LsoV2IPv6"              = @("1","Enabled")
         "*RscIPv4"                = @("1","Enabled")
         "*RscIPv6"                = @("1","Enabled")
+        "*RSS"                    = @("1","RSS Enabled")
         "*UsoIPv4"                = @("1","Enabled")
         "*UsoIPv6"                = @("1","Enabled")
     }
@@ -639,17 +662,98 @@ foreach ($p in @("WorkLaptop","GamePC","MaxBattery","MaxSpeed")) {
 # Max battery: lowest TX power (picked by display name; skipped if the driver has no such entry)
 $Presets.Realtek.WiFi.MaxBattery["TxPwrLevel"] = @("@LOW","Lowest TX power")
 
+# ===================== COMMON ETHERNET SETTINGS (per your spec) =====================
+# Everything NOT listed in a preset table is reset to the driver default first, so the
+# values you want ON/OFF are written explicitly here. Existing (tested) table values win:
+# a key is only added when the preset does not define it already.
+$EthOffloads = [ordered]@{
+    "*IPChecksumOffloadIPv4"  = @("3","IPv4 checksum offload Rx & Tx")
+    "*TCPChecksumOffloadIPv4" = @("3","TCP checksum offload IPv4 Rx & Tx")
+    "*TCPChecksumOffloadIPv6" = @("3","TCP checksum offload IPv6 Rx & Tx")
+    "*UDPChecksumOffloadIPv4" = @("3","UDP checksum offload IPv4 Rx & Tx")
+    "*UDPChecksumOffloadIPv6" = @("3","UDP checksum offload IPv6 Rx & Tx")
+    "*LsoV2IPv4"              = @("1","Large Send Offload v2 IPv4 Enabled")
+    "*LsoV2IPv6"              = @("1","Large Send Offload v2 IPv6 Enabled")
+    "*RSS"                    = @("1","Receive Side Scaling Enabled")
+    "*PMARPOffload"           = @("1","ARP offload Enabled")
+    "*PMNSOffload"            = @("1","NS offload Enabled")
+}
+foreach ($v in @("Intel","Realtek")) {
+    foreach ($p in @("Home","WorkLaptop","MaxBattery","MaxSpeed","GamePC")) {
+        $tbl = $Presets[$v].Ethernet[$p]
+        foreach ($k in $EthOffloads.Keys) { if (-not $tbl.ContainsKey($k)) { $tbl[$k] = $EthOffloads[$k] } }
+    }
+    # Priority & VLAN: Gaming and Max speed
+    foreach ($p in @("GamePC","MaxSpeed")) {
+        if (-not $Presets[$v].Ethernet[$p].ContainsKey("*PriorityVLANTag")) {
+            $Presets[$v].Ethernet[$p]["*PriorityVLANTag"] = @("3","Priority & VLAN Enabled")
+        }
+    }
+    # Home: flow control ON, interrupt moderation ON
+    $Presets[$v].Ethernet.Home["*FlowControl"]       = @("3","Flow control Rx & Tx Enabled")
+    $Presets[$v].Ethernet.Home["*InterruptModeration"] = @("1","Interrupt Moderation Enabled")
+    # Gaming: flow control OFF, interrupt moderation OFF (already in its table, forced here for safety)
+    $Presets[$v].Ethernet.GamePC["*FlowControl"]       = @("0","Disabled (min. jitter)")
+    $Presets[$v].Ethernet.GamePC["*InterruptModeration"] = @("0","Disabled (min. latency)")
+}
+$Presets.Intel.Ethernet.Home["ITR"] = @("65535","Adaptive")
+
+# Work laptop = Home + SOME power saving (not all - link-speed downshifts, Gigabit Lite, ULP and
+# wake-on-PME stay OFF because they cause drops / slow reconnects). No RSS queue limit.
+$wl = $Presets.Intel.Ethernet.WorkLaptop
+foreach ($k in @("ReduceSpeedOnPowerDown","SmartPowerDownEnable","GigaLite","ULPMode","PME","EnablePME")) { $wl[$k] = @("0","Disabled") }
+$wl["*EEE"]                     = @("1","Energy Efficient Ethernet Enabled")
+$wl["EEELinkAdvertisement"]     = @("1","EEE link advertisement Enabled")
+$wl["EnableGreenEthernet"]      = @("1","Green Ethernet Enabled")
+$wl["SIPS"]                     = @("1","System Idle Power Saver Enabled")
+$wl["AutoPowerSaveModeEnabled"] = @("1","Auto power save Enabled")
+$wl["*FlowControl"]             = @("3","Flow control Rx & Tx Enabled")
+$wl["*InterruptModeration"]     = @("1","Interrupt Moderation Enabled")
+$wl["ITR"]                      = @("65535","Adaptive")
+foreach ($k in @("*RssBaseProcNumber","*NumRssQueues")) { if ($wl.ContainsKey($k)) { $wl.Remove($k) } }
+
+$wr = $Presets.Realtek.Ethernet.WorkLaptop
+foreach ($k in @("AdvancedEEE","GigaLite","AutoDisableGigabit")) { $wr[$k] = @("0","Disabled") }
+$wr["*EEE"]                = @("1","Energy Efficient Ethernet Enabled")
+$wr["EnableGreenEthernet"] = @("1","Green Ethernet Enabled")
+$wr["PowerSavingMode"]     = @("1","Power Saving Mode Enabled")
+$wr["*FlowControl"]        = @("3","Flow control Rx & Tx Enabled")
+$wr["*InterruptModeration"] = @("1","Interrupt Moderation Enabled")
+if ($wr.ContainsKey("*NumRssQueues")) { $wr.Remove("*NumRssQueues") }
+
+# ===================== OPTIMAL GAMING =====================
+# Ethernet : the Home table (every power-saving option OFF) + Interrupt Moderation ON.
+#            Nothing exotic - no offload games, no disabled flow control, no registry hacks.
+# Wi-Fi    : there is no interrupt moderation on Wi-Fi, so the Gaming Wi-Fi table is used.
+# Like Home, this preset first resets the adapter's advanced properties to driver defaults,
+# so leftovers of an earlier "Gaming" run (moderation off, flow control off...) are gone.
+function Copy-PresetTable {
+    param($Src)
+    $c = @{}
+    foreach ($k in $Src.Keys) { $c[$k] = $Src[$k] }
+    return $c
+}
+foreach ($v in @("Intel","Realtek")) {
+    $e = Copy-PresetTable $Presets[$v].Ethernet.GamePC
+    $e["*InterruptModeration"] = @("1","Interrupt Moderation Enabled")
+    if ($v -eq "Intel") { $e["ITR"] = @("65535","Adaptive") }
+    $Presets[$v].Ethernet.OptGame = $e
+    $Presets[$v].WiFi.OptGame     = Copy-PresetTable $Presets[$v].WiFi.GamePC
+}
+
 $ProfileNames = @{
     "1" = "Home"
     "2" = "WorkLaptop"
     "3" = "GamePC"
-    "4" = "MaxBattery"
-    "5" = "MaxSpeed"
+    "4" = "OptGame"
+    "5" = "MaxBattery"
+    "6" = "MaxSpeed"
 }
 $ProfileLabels = @{
-    "Home"       = "Home (power saving OFF, rest default)"
-    "WorkLaptop" = "Work laptop (power saving ON)"
-    "GamePC"     = "Gaming PC/laptop (low ping)"
+    "Home"       = "Home (power saving OFF, offloads + RSS ON, flow control + moderation ON)"
+    "WorkLaptop" = "Work laptop (Home + some power saving)"
+    "GamePC"     = "Gaming (lowest ping)"
+    "OptGame"    = "Optimal gaming (Gaming preset + Interrupt Moderation ON)"
     "MaxBattery" = "Maximum battery life"
     "MaxSpeed"   = "Maximum speed (throughput)"
 }
@@ -704,122 +808,8 @@ $PmProfiles = @{
         WifiPlanMode  = 0
     }
 }
+$PmProfiles.OptGame = $PmProfiles.Home     # same Windows-level power management as Home
 
-# ---------------------------------------------------------------------
-# OPTIMIZE-NETWORKING.reg  (Gaming PC)
-# The .reg wrote to a hard-coded ...\Class\{4D36E972...}\0002 - which is a
-# random adapter on most PCs. Here the same values go to the key of the
-# adapter that was actually selected, and only if the driver accepts them.
-# ---------------------------------------------------------------------
-$RegForceAll = $false   # $true = write EVERY value even if the driver does not expose it (like importing the .reg blindly)
-
-$GameRegValues = [ordered]@{
-    "*EncapsulatedPacketTaskOffloadNvgre" = "1"
-    "*EncapsulatedPacketTaskOffloadVxlan" = "1"
-    "*EncapsulatedPacketTaskOffload"      = "1"
-    "*IPChecksumOffloadIPv4"              = "3"
-    "*LsoV1IPv4"                          = "1"
-    "*LsoV2IPv4"                          = "1"
-    "*LsoV2IPv6"                          = "1"
-    "*TCPChecksumOffloadIPv4"             = "3"
-    "*TCPChecksumOffloadIPv6"             = "3"
-    "*UDPChecksumOffloadIPv4"             = "3"
-    "*UDPChecksumOffloadIPv6"             = "3"
-    "*IPsecOffloadV1IPv4"                 = "3"
-    "*IPsecOffloadV2"                     = "3"
-    "*IPsecOffloadV2IPv4"                 = "3"
-    "*TCPConnectionOffloadIPv4"           = "1"
-    "*TCPConnectionOffloadIPv6"           = "1"
-    "*TCPUDPChecksumOffloadIPv4"          = "3"
-    "*TCPUDPChecksumOffloadIPv6"          = "3"
-    "*UsoIPv4"                            = "1"
-    "*UsoIPv6"                            = "1"
-    "TeredoOffload"                       = "1"
-    "*QoSOffload"                         = "1"
-    "*Rss"                                = "1"
-    "*NumRssQueues"                       = "1"
-    "RssV2"                               = "1"
-    "*VMQ"                                = "0"
-    "VMQSupported"                        = "0"
-    "*FlowControl"                        = "0"
-    "FecMode"                             = "0"
-    "*RscIPv4"                            = "1"
-    "*RscIPv6"                            = "1"
-    "ForceRscEnabled"                     = "1"
-    "*UdpRsc"                             = "1"
-    "*InterruptModeration"                = "0"
-    "TxIntModeration"                     = "0"
-    "RxIntModeration"                     = "0"
-    "*JumboPacket"                        = "1510"
-    "DisableLLDP"                         = "1"
-    "*HeaderDataSplit"                    = "1"
-    "HDSplitAlways"                       = "1"
-    "*ReceiveBuffers"                     = "4096"
-    "StoreBadPackets"                     = "0"
-    "RecvCompletionMethod"                = "4"
-    "AsyncReceiveIndicate"                = "2"
-    "ThreadedDpcEnable"                   = "0"
-    "*TransmitBuffers"                    = "4096"
-    "DropHighlyFragmentedPacket"          = "1"
-    "EnableCoalesce"                      = "0"
-    "TxThreadedDpcEnable"                 = "0"
-    "SendCompletionMethod"                = "2"
-    "ThreadPoll"                          = "200000"
-    "*PacketCoalescing"                   = "0"
-    "*PacketDirect"                       = "1"
-    "*NdisPoll"                           = "1"
-    "*NetworkDirect"                      = "0"
-    "CongestionMonitoringEnable"          = "0"   # the .reg name had 7 invisible zero-width chars appended; removed here
-    "*SRIOV"                              = "0"
-}
-
-# [HKLM\SYSTEM\CurrentControlSet\Services\NDIS\Parameters]  (global, DWORD)
-$GameNdisValues = [ordered]@{
-    "DisableNDISWatchDog"                 = 1
-    "DisableNaps"                         = 1
-    "NoPauseOnSuspend"                    = 1
-    "DebugLoggingMode"                    = 0
-    "DisableWDIWatchdogForceBugcheck"     = 1
-    "DisableReenumerationTimeoutBugcheck" = 1
-    "EnableNicAutoPowerSaverInSleepStudy" = 0
-}
-
-function Test-DriverParam {
-    # 'ok' | 'invalid' (driver knows the keyword but not this value) | 'unsupported'
-    param($Key, [string]$Keyword, [string]$Value)
-    $pk = $Key.OpenSubKey("Ndi\params\$Keyword")
-    if ($pk) {
-        $type = [string]$pk.GetValue('type')
-        if ($type -eq 'enum') {
-            $ek = $pk.OpenSubKey('enum')
-            if ($ek) { if (@($ek.GetValueNames()) -contains $Value) { return 'ok' } else { return 'invalid' } }
-            return 'ok'
-        }
-        if ($type -in @('int','long','dword')) {
-            $n = 0
-            if (-not [int]::TryParse($Value, [ref]$n)) { return 'invalid' }
-            try {
-                $min = $pk.GetValue('min'); $max = $pk.GetValue('max')
-                if ($null -ne $min -and $n -lt [int]$min) { return 'invalid' }
-                if ($null -ne $max -and $n -gt [int]$max) { return 'invalid' }
-            } catch {}
-            return 'ok'
-        }
-        return 'ok'
-    }
-    if ($null -ne $Key.GetValue($Keyword)) { return 'ok' }      # hidden value already used by the driver
-    if ($RegForceAll) { return 'ok' }
-    return 'unsupported'
-}
-
-function Set-KeyValueSmart {
-    # keeps the existing value type (REG_DWORD stays REG_DWORD), otherwise REG_SZ like the .reg did
-    param($Key, [string]$Name, [string]$Value)
-    $kind = 'String'
-    if ($null -ne $Key.GetValue($Name)) { $kind = [string]$Key.GetValueKind($Name) }
-    if ($kind -eq 'DWord') { $Key.SetValue($Name, [int]$Value, [Microsoft.Win32.RegistryValueKind]::DWord) }
-    else                   { $Key.SetValue($Name, [string]$Value, [Microsoft.Win32.RegistryValueKind]::String) }
-}
 
 function Open-AdapterKey {
     param($Adapter)
@@ -829,44 +819,12 @@ function Open-AdapterKey {
     return [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($sub, $true)
 }
 
-function Apply-GameRegTweaks {
-    param($Adapter, $PresetTable)
-    Write-Sub "OPTIMIZE-NETWORKING.reg -> adapter registry key" Cyan
-    $key = Open-AdapterKey $Adapter
-    if (-not $key) {
-        Write-Status "FAIL" "Red" "adapter registry key not found - reg tweaks skipped"
-        return
-    }
-    foreach ($kw in $GameRegValues.Keys) {
-        $val = [string]$GameRegValues[$kw]
-        $st = Test-DriverParam $key $kw $val
-        if ($st -eq 'unsupported') { Write-Status "SKIP" "Yellow" ("{0,-36} (not exposed by this driver)" -f $kw); continue }
-        if ($st -eq 'invalid')     { Write-Status "SKIP" "Yellow" ("{0,-36} value {1} not accepted by driver" -f $kw, $val); continue }
-        $cur = $key.GetValue($kw)
-        $note = ""
-        if ($PresetTable -and $PresetTable.ContainsKey($kw) -and $PresetTable[$kw][0] -ne $val) {
-            $note = "(overrides preset value " + $PresetTable[$kw][0] + ")"
-        }
-        if ($null -ne $cur -and [string]$cur -eq $val) {
-            Write-Status "=   " "DarkGray" ("{0,-36} = {1,-8}" -f $kw, $val) "(already set)"
-            continue
-        }
-        try {
-            Set-KeyValueSmart $key $kw $val
-            Write-Status "OK  " "Green" ("{0,-36} -> {1,-8}" -f $kw, $val) $note
-        } catch {
-            Write-Status "FAIL" "Red" ("{0,-36} {1}" -f $kw, $_.Exception.Message)
-        }
-    }
-    $key.Close()
-}
-
 function Apply-PowerMgmt {
     param($Adapter, [string]$ProfileKey)
     if (-not $PmProfiles.ContainsKey($ProfileKey)) { return }
     $cfg  = $PmProfiles[$ProfileKey]
     $kind = Get-AdapterKind $Adapter
-    Write-Sub "Windows power management" Cyan
+    Write-Sub "Step 3/3 - Windows power management" Cyan
 
     $pm = Get-NetAdapterPowerManagement -Name $Adapter.Name -ErrorAction SilentlyContinue
     foreach ($k in $cfg.Props.Keys) {
@@ -912,41 +870,6 @@ function Apply-PowerMgmt {
 }
 
 # ---------------------------------------------------------------------
-# Global tweaks (NETWORK-TWEAKS.ps1 for every profile; NDIS keys for Gaming PC)
-# Executed once per run, not once per adapter.
-# ---------------------------------------------------------------------
-function Apply-GlobalNetTweaks {
-    param([string]$ProfileKey)
-    Write-Head "Global network tweaks"
-
-    try {
-        Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Enabled -ErrorAction Stop
-        Write-Status "OK  " "Green" "ReceiveSegmentCoalescing     -> Enabled"
-    } catch { Write-Status "FAIL" "Red" ("ReceiveSegmentCoalescing  " + $_.Exception.Message) }
-    try {
-        Set-NetOffloadGlobalSetting -PacketCoalescingFilter Disabled -ErrorAction Stop
-        Write-Status "OK  " "Green" "PacketCoalescingFilter       -> Disabled"
-    } catch { Write-Status "FAIL" "Red" ("PacketCoalescingFilter  " + $_.Exception.Message) }
-
-    if ($ProfileKey -eq "GamePC") {
-        try {
-            $k = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SYSTEM\CurrentControlSet\Services\NDIS\Parameters')
-            foreach ($n in $GameNdisValues.Keys) {
-                $k.SetValue($n, [int]$GameNdisValues[$n], [Microsoft.Win32.RegistryValueKind]::DWord)
-                Write-Status "OK  " "Green" ("NDIS\Parameters\{0,-34} -> {1}" -f $n, $GameNdisValues[$n])
-            }
-            $k.Close()
-            Write-Host "   (NDIS parameters need a reboot to take effect)" -ForegroundColor Yellow
-        } catch { Write-Status "FAIL" "Red" ("NDIS\Parameters  " + $_.Exception.Message) }
-    }
-
-    $g = Get-NetOffloadGlobalSetting -ErrorAction SilentlyContinue
-    if ($g) {
-        Write-Sub ("Now: RSC = {0}, PacketCoalescingFilter = {1}" -f $g.ReceiveSegmentCoalescing, $g.PacketCoalescingFilter) DarkGray
-    }
-}
-
-# ---------------------------------------------------------------------
 # Apply a preset to a specific adapter
 # ---------------------------------------------------------------------
 function Apply-Preset {
@@ -958,24 +881,33 @@ function Apply-Preset {
     Write-Head "$($Adapter.Name) [$vendor $kind] -> $($ProfileLabels[$ProfileKey])"
 
     if ($vendor -eq "Unknown") {
-        Write-Host "  Could not determine the vendor (not Intel/Realtek). Skipped." -ForegroundColor Red
+        Write-Host "  Vendor could not be determined (not Intel/Realtek). Skipped." -ForegroundColor Red
         return
     }
     if (-not $Presets.ContainsKey($vendor) -or -not $Presets[$vendor].ContainsKey($kind)) {
-        Write-Host "  No preset available for $vendor $kind." -ForegroundColor Red
+        Write-Host "  No preset for $vendor $kind." -ForegroundColor Red
         return
     }
 
-    if ($ProfileKey -eq "Home") {
-        # "everything else = Windows default": reset ALL advanced properties first, then switch power saving off
+    # ---- step 1: everything back to driver defaults, so the preset always starts from scratch
+    Write-Sub "Step 1/3 - reset to defaults" Cyan
+    try {
+        Reset-NetAdapterAdvancedProperty -Name $Adapter.Name -DisplayName "*" -NoRestart -ErrorAction Stop
+        Write-Status "OK  " "Green" "All adapter properties reset to driver defaults"
+    } catch {
+        Write-Status "FAIL" "Red" ("Reset to defaults: " + $_.Exception.Message)
+    }
+    $key = Open-AdapterKey $Adapter
+    if ($key) {
         try {
-            Reset-NetAdapterAdvancedProperty -Name $Adapter.Name -DisplayName "*" -NoRestart -ErrorAction Stop
-            Write-Status "OK  " "Green" "All advanced properties reset to driver defaults"
-        } catch {
-            Write-Status "FAIL" "Red" ("Reset to defaults: " + $_.Exception.Message)
-        }
+            $key.DeleteValue("PnPCapabilities", $false)
+            Write-Status "OK  " "Green" "PnPCapabilities reset (Windows may turn the device off - default)"
+        } catch {}
+        $key.Close()
     }
 
+    # ---- step 2: the preset table
+    Write-Sub "Step 2/3 - preset properties" Cyan
     $table = $Presets[$vendor][$kind][$ProfileKey]
     foreach ($kw in $table.Keys) {
         $val = $table[$kw][0]
@@ -983,15 +915,15 @@ function Apply-Preset {
         Set-Prop $Adapter.Name $kw $val $cmt
     }
 
+    # ---- step 3: Windows power management
     Apply-PowerMgmt $Adapter $ProfileKey
-    if ($ProfileKey -eq "GamePC") { Apply-GameRegTweaks $Adapter $table }
 
     # values were written with -NoRestart: one restart at the end instead of one per property
     try {
-        Write-Sub "Restarting the adapter to apply everything..." DarkGray
+        Write-Sub "Restarting the adapter so everything takes effect..." DarkGray
         Restart-NetAdapter -Name $Adapter.Name -ErrorAction Stop
     } catch {
-        Write-Host "   Could not restart the adapter automatically - disable/enable it or reboot." -ForegroundColor Yellow
+        Write-Host "   Could not restart the adapter automatically - toggle it off/on or reboot the PC." -ForegroundColor Yellow
     }
 }
 
@@ -1021,68 +953,41 @@ function Get-AllPhysicalAdapters {
 }
 
 # ---------------------------------------------------------------------
-# Profile selection
-# ---------------------------------------------------------------------
-function Choose-Profile {
-    Write-Head "Select a preset"
-    $items = @(
-        @("1","Home            - plugged in: all power saving OFF, rest = Windows default"),
-        @("2","Work laptop     - all power saving ON"),
-        @("3","Gaming PC/laptop- lowest ping / jitter"),
-        @("4","Max battery     - longest battery life (lower TX power, no wake-ups)"),
-        @("5","Max speed       - highest throughput (widest channels, max buffers)")
-    )
-    foreach ($it in $items) {
-        Write-Host ("  {0}) " -f $it[0]) -ForegroundColor White -NoNewline
-        Write-Host $it[1] -ForegroundColor Gray
-    }
-    Write-Host "  0) " -ForegroundColor White -NoNewline
-    Write-Host "Back" -ForegroundColor DarkGray
-    $c = Read-Host "`nYour choice"
-    if ($c -eq "0") { return $null }
-    if (-not $ProfileNames.ContainsKey($c)) {
-        Write-Host "Invalid choice." -ForegroundColor Red
-        return Choose-Profile
-    }
-    return $ProfileNames[$c]
-}
-
-# ---------------------------------------------------------------------
 # Manual adapter selection (list)
 # ---------------------------------------------------------------------
 function Select-AdapterManual {
     $all = @(Get-AllPhysicalAdapters)
     if ($all.Count -eq 0) {
-        Write-Host "No adapters found." -ForegroundColor Red
+        Write-Host "  No adapters found." -ForegroundColor Red
         return $null
     }
     Write-Head "Available adapters"
+    Write-Host ""
     for ($i = 0; $i -lt $all.Count; $i++) {
         $a = $all[$i]
         $k = Get-AdapterKind $a
         $v = Get-AdapterVendor $a
+        $kTxt   = if ($k -eq "WiFi") { "Wi-Fi" } else { "Ethernet" }
         $kColor = if ($k -eq "WiFi") { "Magenta" } else { "Blue" }
         $vColor = if ($v -eq "Intel") { "Cyan" } elseif ($v -eq "Realtek") { "Yellow" } else { "Red" }
         $sColor = if ($a.Status -eq "Up") { "Green" } else { "DarkGray" }
 
-        Write-Host ("  {0}) " -f ($i+1)) -ForegroundColor White -NoNewline
-        Write-Host ("{0,-28}" -f $a.Name) -ForegroundColor White -NoNewline
-        Write-Host " [" -ForegroundColor DarkGray -NoNewline
-        Write-Host $v -ForegroundColor $vColor -NoNewline
-        Write-Host " " -NoNewline
-        Write-Host $k -ForegroundColor $kColor -NoNewline
-        Write-Host "]  " -ForegroundColor DarkGray -NoNewline
+        Write-Host "    [" -ForegroundColor DarkGray -NoNewline
+        Write-Host ($i + 1) -ForegroundColor Yellow -NoNewline
+        Write-Host "] " -ForegroundColor DarkGray -NoNewline
+        Write-Host ("{0,-26}" -f $a.Name) -ForegroundColor White -NoNewline
+        Write-Host ("{0,-9}" -f $v) -ForegroundColor $vColor -NoNewline
+        Write-Host ("{0,-10}" -f $kTxt) -ForegroundColor $kColor -NoNewline
         Write-Host $a.Status -ForegroundColor $sColor
     }
-    Write-Host "  0) " -ForegroundColor White -NoNewline
-    Write-Host "Back" -ForegroundColor DarkGray
-    $sel = Read-Host "`nAdapter number"
+    Write-MenuItem "0" "Back" "" "DarkGray"
+    $sel = ([string](Read-Host "`n  Adapter number")).Trim()
     if ($sel -eq "0" -or -not $sel) { return $null }
     $idx = 0
-    if (-not [int]::TryParse($sel, [ref]$idx)) { Write-Host "Invalid number." -ForegroundColor Red; return $null }
+    if (-not [int]::TryParse($sel, [ref]$idx)) { Write-Host "  Invalid number." -ForegroundColor Red; return $null }
     $idx--
     if ($idx -lt 0 -or $idx -ge $all.Count) {
-        Write-Host "Invalid number." -ForegroundColor Red
+        Write-Host "  Invalid number." -ForegroundColor Red
         return $null
     }
     return $all[$idx]
@@ -1090,81 +995,142 @@ function Select-AdapterManual {
 
 # =====================================================================
 #  DNS: pick the fastest server (DNS Jumper style)
-#  Reads the server lists from DnsJumper.ini (same folder as the script),
-#  sends real DNS queries over UDP/53 to every server in parallel,
-#  ranks them by response time and applies the chosen one to the adapter.
+#  The server list is EMBEDDED in the script (no DnsJumper.ini needed).
+#  DNS queries go out over UDP/53 to all servers in parallel, results are
+#  ranked by response time, the chosen server is applied to the adapter.
+#  Groups: Default = general purpose (some with ad blocking)
+#          Family  = adult-content filtering
+#          Secure  = malware / phishing blocking
 # =====================================================================
-$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-$script:DnsIniPath = Join-Path $ScriptDir "DnsJumper.ini"
-
-# Used only when DnsJumper.ini cannot be found
 $script:BuiltInDns = @(
+    # ---------------- IPv4 / Default ----------------
     @("IPv4","Default","US - Google Public DNS","8.8.8.8","8.8.4.4"),
-    @("IPv4","Default","AU - Cloudflare","1.1.1.1","1.0.0.1"),
-    @("IPv4","Default","US - Quad9 Security","9.9.9.9","149.112.112.112"),
     @("IPv4","Default","US - OpenDNS","208.67.222.222","208.67.220.220"),
-    @("IPv4","Default","RU - AdGuard","94.140.14.14","94.140.15.15"),
+    @("IPv4","Default","US - OpenDNS - 2","208.67.222.220","208.67.220.222"),
+    @("IPv4","Default","RU - Yandex","77.88.8.1","77.88.8.8"),
+    @("IPv4","Default","AU - Cloudflare","1.1.1.1","1.0.0.1"),
+    @("IPv4","Default","US - Norton ConnectSafe Basic","199.85.126.10","199.85.127.10"),
+    @("IPv4","Default","US - Level 3 - A","209.244.0.3","209.244.0.4"),
+    @("IPv4","Default","US - Level 3 - B","4.2.2.1","4.2.2.2"),
+    @("IPv4","Default","US - Level 3 - C","4.2.2.3","4.2.2.4"),
+    @("IPv4","Default","US - Level 3 - D","4.2.2.5","4.2.2.6"),
+    @("IPv4","Default","US - Comodo Secure","8.26.56.26","8.20.247.20"),
+    @("IPv4","Default","US - Dyn","216.146.35.35","216.146.36.36"),
+    @("IPv4","Default","US - Norton DNS","198.153.192.1","198.153.194.1"),
+    @("IPv4","Default","US - Comodo","156.154.70.22","156.154.71.22"),
+    @("IPv4","Default","US - VeriSign Public DNS","64.6.64.6","64.6.65.6"),
+    @("IPv4","Default","US - Qwest","205.171.3.65","205.171.2.65"),
+    @("IPv4","Default","RU - Safe DNS","195.46.39.39","195.46.39.40"),
+    @("IPv4","Default","US - UltraDNS","204.69.234.1","204.74.101.1"),
+    @("IPv4","Default","GB - Zen Internet","212.23.8.1","212.23.3.1"),
+    @("IPv4","Default","GB - Orange DNS","195.92.195.94","195.92.195.95"),
+    @("IPv4","Default","US - Hurricane Electric","74.82.42.42",""),
+    @("IPv4","Default","US - Neustar 1","156.154.70.1","156.154.71.1"),
+    @("IPv4","Default","US - Neustar 2","156.154.70.5","156.154.71.5"),
+    @("IPv4","Default","CY - AdGuard","94.140.14.14","94.140.15.15"),
+    @("IPv4","Default","US - Quad9 Security","9.9.9.9","149.112.112.112"),
+    @("IPv4","Default","US - Quad9 No Security","9.9.9.10","149.112.112.10"),
+    @("IPv4","Default","US - NextDNS","45.90.28.230","45.90.30.230"),
+    @("IPv4","Default","DE - DNS4EU","86.54.11.100","86.54.11.200"),
+    @("IPv4","Default","SE - Mullvad DNS","194.242.2.2",""),
+    @("IPv4","Default","SE - Mullvad DNS (ad blocking)","194.242.2.3",""),
+    @("IPv4","Default","CA - Control D (unfiltered)","76.76.2.0","76.76.10.0"),
+    @("IPv4","Default","CA - Control D (ads + trackers)","76.76.2.2","76.76.10.2"),
+    @("IPv4","Default","CY - AdGuard Non-filtering","94.140.14.140","94.140.14.141"),
+    @("IPv4","Default","DK - UncensoredDNS","91.239.100.100","89.233.43.71"),
+    @("IPv4","Default","LU - Gcore DNS","95.85.95.85","2.56.220.2"),
+    @("IPv4","Default","DE - DNS.WATCH","84.200.69.80","84.200.70.40"),
+    @("IPv4","Default","DE - Digitale Gesellschaft","185.95.218.42","185.95.218.43"),
+    @("IPv4","Default","CZ - CZ.NIC ODVR","193.17.47.1","185.43.135.1"),
+    @("IPv4","Default","CH - Switch","130.59.31.248","130.59.31.251"),
+    @("IPv4","Default","DE - DNS.SB","185.222.222.222","45.11.45.11"),
+    @("IPv4","Default","US - Alternate DNS","76.76.19.19","76.223.122.150"),
+    @("IPv4","Default","US - SmartViper","208.76.50.50","208.76.51.51"),
+    @("IPv4","Default","DE - LibreDNS","116.202.176.26",""),
+    @("IPv4","Default","CA - CIRA Canadian Shield Private","149.112.121.10","149.112.122.10"),
+    @("IPv4","Default","EU - DNS4EU (unfiltered)","86.54.11.1","86.54.11.201"),
+    @("IPv4","Default","TW - Quad101","101.101.101.101","101.102.103.104"),
+    @("IPv4","Default","CN - AliDNS","223.5.5.5","223.6.6.6"),
+    @("IPv4","Default","CN - 114DNS","114.114.114.114","114.114.115.115"),
+    @("IPv4","Default","CN - DNSPod","119.29.29.29","182.254.116.116"),
+    @("IPv4","Default","US - Freenom World","80.80.80.80","80.80.81.81"),
+    # ---------------- IPv4 / Family ----------------
+    @("IPv4","Family","US - OpenDNS Family","208.67.222.123","208.67.220.123"),
+    @("IPv4","Family","US - Norton ConnectSafe Family","199.85.126.30","199.85.127.30"),
+    @("IPv4","Family","RU - Yandex Family","77.88.8.7","77.88.8.3"),
+    @("IPv4","Family","AU - Cloudflare Malware + Adult Blocking","1.1.1.3","1.0.0.3"),
+    @("IPv4","Family","IE - CleanBrowsing Family","185.228.168.168","185.228.169.168"),
+    @("IPv4","Family","IE - CleanBrowsing Adult Filter","185.228.168.10","185.228.169.11"),
+    @("IPv4","Family","US - Neustar Family Secure","156.154.70.3","156.154.71.3"),
+    @("IPv4","Family","US - Neustar Business Secure","156.154.70.4","156.154.71.4"),
+    @("IPv4","Family","CY - AdGuard Family","94.140.14.15","94.140.15.16"),
+    @("IPv4","Family","DE - DNS4EU","86.54.11.11","86.54.11.211"),
+    @("IPv4","Family","CA - Control D Family","76.76.2.4","76.76.10.4"),
+    @("IPv4","Family","CA - CIRA Canadian Shield Family","149.112.121.30","149.112.122.30"),
+    # ---------------- IPv4 / Secure ----------------
+    @("IPv4","Secure","US - Norton ConnectSafe Secure","199.85.126.20","199.85.127.20"),
+    @("IPv4","Secure","RU - Yandex Safe","77.88.8.88","77.88.8.2"),
+    @("IPv4","Secure","AU - Cloudflare Malware Blocking","1.1.1.2","1.0.0.2"),
+    @("IPv4","Secure","US - Comodo Secure","8.26.56.26","8.20.247.20"),
+    @("IPv4","Secure","IE - CleanBrowsing Secure","185.228.168.9","185.228.169.9"),
+    @("IPv4","Secure","US - Neustar Threat Protection","156.154.70.2","156.154.71.2"),
+    @("IPv4","Secure","DE - DNS4EU","86.54.11.13","86.54.11.213"),
+    @("IPv4","Secure","CA - Control D Malware Blocking","76.76.2.1","76.76.10.1"),
+    @("IPv4","Secure","CA - CIRA Canadian Shield Protected","149.112.121.20","149.112.122.20"),
+    @("IPv4","Secure","US - Quad9 Security + ECS","9.9.9.11","149.112.112.11"),
+    # ---------------- IPv6 / Default ----------------
     @("IPv6","Default","US - Google Public DNS","2001:4860:4860::8888","2001:4860:4860::8844"),
+    @("IPv6","Default","US - OpenDNS Sandbox","2620:0:ccc::2","2620:0:ccd::2"),
+    @("IPv6","Default","RU - Yandex DNS","2a02:6b8::feed:0ff","2a02:6b8:0:1::feed:0ff"),
     @("IPv6","Default","AU - Cloudflare","2606:4700:4700::1111","2606:4700:4700::1001"),
-    @("IPv6","Default","US - Quad9 Security","2620:fe::fe","2620:fe::9")
+    @("IPv6","Default","DK - Censurfridns","2001:67c:28a4::","2a01:3a0:53:53::"),
+    @("IPv6","Default","US - Cesidian Root","2001:470:6c:521::2","2001:470:6d:521::1"),
+    @("IPv6","Default","US - DNS WATCH","2001:1608:10:25::1c04:b12f","2001:1608:10:25::9249:d69b"),
+    @("IPv6","Default","US - FDN","2001:910:800::12","2001:910:800::40"),
+    @("IPv6","Default","US - Neustar 1","2610:a1:1018::1","2610:a1:1019::1"),
+    @("IPv6","Default","US - Neustar 2","2610:a1:1018::5","2610:a1:1019::5"),
+    @("IPv6","Default","CY - AdGuard","2a10:50c0::ad1:ff","2a10:50c0::ad2:ff"),
+    @("IPv6","Default","US - Quad9 Security","2620:fe::fe","2620:fe::9"),
+    @("IPv6","Default","US - Quad9 No Security","2620:fe::10","2620:fe::fe:10"),
+    @("IPv6","Default","US - NextDNS","2a07:a8c0::46:1af1","2a07:a8c1::46:1af1"),
+    @("IPv6","Default","DE - DNS4EU","2a13:1001::86:54:11:100","2a13:1001::86:54:11:200"),
+    @("IPv6","Default","SE - Mullvad DNS","2a07:e340::2",""),
+    @("IPv6","Default","CA - Control D (unfiltered)","2606:1a40::","2606:1a40:1::"),
+    @("IPv6","Default","CY - AdGuard Non-filtering","2a10:50c0::1:ff","2a10:50c0::2:ff"),
+    @("IPv6","Default","US - OpenDNS","2620:119:35::35","2620:119:53::53"),
+    @("IPv6","Default","US - VeriSign Public DNS","2620:74:1b::1:1","2620:74:1c::2:2"),
+    @("IPv6","Default","DE - DNS.SB","2a09::","2a11::"),
+    @("IPv6","Default","CA - CIRA Canadian Shield Private","2620:10a:80bb::10","2620:10a:80bc::10"),
+    @("IPv6","Default","EU - DNS4EU (unfiltered)","2a13:1001::86:54:11:1","2a13:1001::86:54:11:201"),
+    @("IPv6","Default","CZ - CZ.NIC ODVR","2001:148:f::1","2001:148:f::2"),
+    @("IPv6","Default","CH - Switch","2001:620:0:ff::2","2001:620:0:ff::3"),
+    # ---------------- IPv6 / Family ----------------
+    @("IPv6","Family","RU - Yandex Family","2a02:6b8::feed:a11","2a02:6b8:0:1::feed:a11"),
+    @("IPv6","Family","AU - Cloudflare Malware + Adult Blocking","2606:4700:4700::1113","2606:4700:4700::1003"),
+    @("IPv6","Family","IE - CleanBrowsing Family","2a0d:2a00:1::","2a0d:2a00:2::"),
+    @("IPv6","Family","IE - CleanBrowsing Adult Filter","2a0d:2a00:1::1","2a0d:2a00:2::1"),
+    @("IPv6","Family","US - Neustar Family Secure","2610:a1:1018::3","2610:a1:1019::3"),
+    @("IPv6","Family","US - Neustar Business Secure","2610:a1:1018::4","2610:a1:1019::4"),
+    @("IPv6","Family","CY - AdGuard Family","2a10:50c0::bad1:ff","2a10:50c0::bad2:ff"),
+    @("IPv6","Family","DE - DNS4EU","2a13:1001::86:54:11:11","2a13:1001::86:54:11:211"),
+    @("IPv6","Family","CA - Control D Family","2606:1a40::4","2606:1a40:1::4"),
+    @("IPv6","Family","CA - CIRA Canadian Shield Family","2620:10a:80bb::30","2620:10a:80bc::30"),
+    # ---------------- IPv6 / Secure ----------------
+    @("IPv6","Secure","RU - Yandex Safe","2a02:6b8::feed:bad","2a02:6b8:0:1::feed:bad"),
+    @("IPv6","Secure","AU - Cloudflare Malware Blocking","2606:4700:4700::1112","2606:4700:4700::1002"),
+    @("IPv6","Secure","IE - CleanBrowsing Secure","2a0d:2a00:1::2","2a0d:2a00:2::2"),
+    @("IPv6","Secure","US - Neustar Threat Protection","2610:a1:1018::2","2610:a1:1019::2"),
+    @("IPv6","Secure","DE - DNS4EU","2a13:1001::86:54:11:13","2a13:1001::86:54:11:213"),
+    @("IPv6","Secure","CA - Control D Malware Blocking","2606:1a40::1","2606:1a40:1::1"),
+    @("IPv6","Secure","CA - CIRA Canadian Shield Protected","2620:10a:80bb::20","2620:10a:80bc::20"),
+    @("IPv6","Secure","US - Quad9 Security + ECS","2620:fe::11","2620:fe::fe:11")
 )
 
-function Read-DnsJumperIni {
-    param([string]$Path)
-    $servers = New-Object System.Collections.ArrayList
-    $cfg = @{ Domain = "www.google.com"; Timeout = 500 }
-    $section = ""
-    foreach ($raw in [System.IO.File]::ReadAllLines($Path)) {      # BOM-aware (the .ini is UTF-16 LE)
-        $line = $raw.Trim()
-        if (-not $line -or $line.StartsWith(";")) { continue }
-        if ($line -match '^\[(.+)\]$') { $section = $Matches[1]; continue }
-
-        if ($section -eq "Main") {
-            if ($line -match '^ResolveDomainName\s*=\s*(.+)$')                       { $cfg.Domain  = $Matches[1].Trim() }
-            elseif ($line -match '^ResolveWaitTime\s*=\s*\w+\s*,\s*(\d+)')           { $cfg.Timeout = [int]$Matches[1] }
-            continue
-        }
-        if ($section -match '^Ipv([46])_(Default|Family|Secure)$') {
-            $family = "IPv" + $Matches[1]
-            $group  = $Matches[2]
-        } else { continue }
-
-        $eq = $line.IndexOf("=")
-        if ($eq -lt 1) { continue }
-        $name  = $line.Substring(0, $eq).Trim()
-        $parts = @($line.Substring($eq + 1).Split(",") | ForEach-Object { $_.Trim() })
-        if ($parts -contains "False") { continue }                  # disabled in DNS Jumper
-
-        $ip = $null
-        $primary   = $null
-        $secondary = $null
-        if ($parts.Count -ge 1 -and [System.Net.IPAddress]::TryParse($parts[0], [ref]$ip)) { $primary = $parts[0] }
-        if ($parts.Count -ge 2 -and [System.Net.IPAddress]::TryParse($parts[1], [ref]$ip)) { $secondary = $parts[1] }
-        if (-not $primary) { continue }
-
-        [void]$servers.Add([pscustomobject]@{
-            Family = $family; Group = $group; Name = $name; Primary = $primary; Secondary = $secondary
-        })
-    }
-    return [pscustomobject]@{ Servers = $servers; Domain = $cfg.Domain; Timeout = $cfg.Timeout }
-}
-
 function Get-DnsServerSet {
-    # Returns the parsed ini (or the built-in list) - asks for another path if the ini is missing
-    $path = $script:DnsIniPath
-    while (-not (Test-Path -LiteralPath $path)) {
-        Write-Host "  DnsJumper.ini not found at: $path" -ForegroundColor Yellow
-        $in = Read-Host "  Full path to DnsJumper.ini (Enter = use the small built-in list)"
-        if (-not $in) {
-            $list = foreach ($e in $script:BuiltInDns) {
-                [pscustomobject]@{ Family = $e[0]; Group = $e[1]; Name = $e[2]; Primary = $e[3]; Secondary = $e[4] }
-            }
-            return [pscustomobject]@{ Servers = @($list); Domain = "www.google.com"; Timeout = 800 }
-        }
-        $path = $in.Trim('"')
-    }
-    $script:DnsIniPath = $path
-    return Read-DnsJumperIni $path
+    $list = @(foreach ($e in $script:BuiltInDns) {
+        [pscustomobject]@{ Family = $e[0]; Group = $e[1]; Name = $e[2]; Primary = $e[3]; Secondary = $e[4] }
+    })
+    return [pscustomobject]@{ Servers = $list; Domain = "www.google.com"; Timeout = 700 }
 }
 
 function Test-DnsAddresses {
@@ -1272,20 +1238,19 @@ function Show-DnsRanking {
 
 function Select-TargetAdapter {
     Write-Head "Adapter"
-    Write-Host "  1) " -ForegroundColor White -NoNewline; Write-Host "Active adapter (auto-detect)" -ForegroundColor Gray
-    Write-Host "  2) " -ForegroundColor White -NoNewline; Write-Host "Choose from the list" -ForegroundColor Gray
-    Write-Host "  0) " -ForegroundColor White -NoNewline; Write-Host "Back" -ForegroundColor DarkGray
-    $c = Read-Host "`nYour choice"
-    switch ($c) {
-        "1" {
-            $a = Get-ActiveAdapter
-            if (-not $a) { Write-Host "  No active adapter found." -ForegroundColor Red; return $null }
-            Write-Sub ("Adapter: {0}  [{1}]" -f $a.Name, $a.InterfaceDescription) White
-            return $a
-        }
-        "2" { return Select-AdapterManual }
-        default { return $null }
+    Write-Host ""
+    Write-MenuItem "1" "Active" "auto-detected"
+    Write-MenuItem "2" "From list" "choose manually"
+    Write-MenuItem "0" "Back" "" "DarkGray"
+    $c = Read-Choice
+    if ($c -eq "1") {
+        $a = Get-ActiveAdapter
+        if (-not $a) { Write-Host "  No active adapter found." -ForegroundColor Red; return $null }
+        Write-Sub ("Adapter: {0}  [{1}]" -f $a.Name, $a.InterfaceDescription) White
+        return $a
     }
+    elseif ($c -eq "2") { return Select-AdapterManual }
+    return $null
 }
 
 function Get-DnsProvider {
@@ -1317,11 +1282,11 @@ function Invoke-DnsBenchmark {
 
     Write-Head "What to test"
     Write-Host "  IP version:  1) IPv4   2) IPv6   0) Back" -ForegroundColor Gray
-    $v = Read-Host "`nYour choice"
+    $v = Read-Host "`n  Your choice"
     if ($v -eq "1") { $family = "IPv4" } elseif ($v -eq "2") { $family = "IPv6" } else { return }
 
     Write-Host "  Group:  1) Default   2) Family (filtered)   3) Secure (malware blocking)   4) All" -ForegroundColor Gray
-    $g = Read-Host "`nYour choice"
+    $g = Read-Host "`n  Your choice"
     $groups = switch ($g) { "1" { @("Default") } "2" { @("Family") } "3" { @("Secure") } "4" { @("Default","Family","Secure") } default { return } }
 
     $set = Get-DnsServerSet
@@ -1368,7 +1333,7 @@ function Invoke-DnsBenchmark {
     Write-Host "    N       server N with its own secondary address" -ForegroundColor Gray
     Write-Host "    N,M     PRIMARY from server N + SECONDARY from server M   (e.g. 3,7  or  cloudflare,nextdns)" -ForegroundColor Gray
     Write-Host "    0       change nothing" -ForegroundColor DarkGray
-    $pick = ([string](Read-Host "`nYour choice")).Trim()
+    $pick = ([string](Read-Host "`n  Your choice")).Trim()
     if ($pick -eq "0") { return }
 
     $addrs = $null
@@ -1453,123 +1418,353 @@ function Invoke-DnsMenu {
             $txt = if ($c.ServerAddresses.Count -gt 0) { $c.ServerAddresses -join ", " } else { "(automatic / none)" }
             Write-Sub ("Current {0}: {1}" -f $(if ($c.AddressFamily -eq 2) { "IPv4" } else { "IPv6" }), $txt) DarkGray
         }
-        Write-Host "  1) " -ForegroundColor White -NoNewline; Write-Host "Benchmark servers and apply the fastest / chosen one" -ForegroundColor Gray
-        Write-Host "  2) " -ForegroundColor White -NoNewline; Write-Host "Reset DNS to automatic (DHCP)" -ForegroundColor Gray
-        Write-Host "  0) " -ForegroundColor White -NoNewline; Write-Host "Back" -ForegroundColor DarkGray
-        $c = Read-Host "`nYour choice"
-        switch ($c) {
-            "1" { Invoke-DnsBenchmark $adapter }
-            "2" {
-                try {
-                    Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses -ErrorAction Stop
-                    Clear-DnsClientCache -ErrorAction SilentlyContinue
-                    Write-Status "OK  " "Green" "DNS reset to automatic"
-                } catch { Write-Status "FAIL" "Red" $_.Exception.Message }
-            }
-            "0" { return }
-            default { Write-Host "Invalid choice." -ForegroundColor Red }
+        Write-Host ""
+        Write-MenuItem "1" "Test servers" "find the fastest and apply it (or pick one yourself)"
+        Write-MenuItem "2" "Reset DNS" "back to automatic (DHCP)"
+        Write-MenuItem "0" "Back" "" "DarkGray"
+        $c = Read-Choice
+        if ($c -eq "1") { Invoke-DnsBenchmark $adapter }
+        elseif ($c -eq "2") {
+            try {
+                Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses -ErrorAction Stop
+                Clear-DnsClientCache -ErrorAction SilentlyContinue
+                Write-Status "OK  " "Green" "DNS reset to automatic"
+            } catch { Write-Status "FAIL" "Red" $_.Exception.Message }
         }
+        elseif ($c -eq "0") { return }
+        else { Write-Host "  Invalid choice." -ForegroundColor Red }
+    }
+}
+
+# =====================================================================
+#  PAGE 3: NETWORK COMPONENTS (adapter bindings)
+#  Rec:  OFF  = recommended to disable    OPT  = optional / depends on your setup
+#        KEEP = leave alone
+# =====================================================================
+$script:ComponentOrder = @(
+    "ms_lltdio","ms_rspndr","ms_lldp","ms_rmcast","ms_implat",
+    "ms_pacer","ms_server","ms_msclient","ms_tcpip6","MsBridge","vms_pp",
+    "ms_tcpip","WfpLwf","ms_ndiscap","FI_Lwf","nt_ndextlag"
+)
+
+$script:ComponentInfo = @{
+    "ms_lltdio"   = @{ Rec = "OFF"; Name = "LLTD Mapper I/O (network map)"
+        Why = "Only needed for the visual 'Network Map' of older Windows. Does nothing for games, browsing or work. Safe to disable." }
+    "ms_rspndr"   = @{ Rec = "OFF"; Name = "LLTD Responder"
+        Why = "Answers LLTD requests from other PCs (so they can draw a network map). Zero benefit, but it is one more open 'service' on the adapter. Disable." }
+    "ms_lldp"     = @{ Rec = "OFF"; Name = "LLDP protocol (Microsoft)"
+        Why = "Broadcasts PC/port info for managed switches (corporate networks, VoIP VLANs). Pointless at home. Disable." }
+    "ms_rmcast"   = @{ Rec = "OFF"; Name = "Reliable Multicast (PGM)"
+        Why = "Reliable multicast - almost nobody uses it (games and browsers certainly don't). Safe to disable." }
+    "ms_implat"   = @{ Rec = "OFF"; Name = "Network Adapter Multiplexor (NIC Teaming)"
+        Why = "Needed ONLY for NIC Teaming (combining several cards into one). If you don't use teaming - disable." }
+    "ms_pacer"    = @{ Rec = "OPT"; Name = "QoS Packet Scheduler"
+        Why = "The '20% reserved for QoS' story is a myth - by default it cuts nothing. But it IS required for QoS policies and DSCP marking (Discord 'High Packet Priority', Teams, group policies) and some VPN/Hyper-V setups. Gain from disabling is ~0. Disable only if you are sure you don't use any of that." }
+    "ms_server"   = @{ Rec = "OPT"; Name = "File and Printer Sharing (SMB server)"
+        Why = "Lets other PCs see your folders and printer. If you share nothing - better disable it (smaller attack surface, especially on public networks). Needed if you share files/printer at home." }
+    "ms_msclient" = @{ Rec = "OPT"; Name = "Client for Microsoft Networks (SMB client)"
+        Why = "Access to network folders, NAS, other PCs. If you don't use them - can be disabled. If you have a NAS/network drives - KEEP it, otherwise they will disappear." }
+    "ms_tcpip6"   = @{ Rec = "OPT"; Name = "Internet Protocol Version 6 (TCP/IPv6)"
+        Why = "My verdict: KEEP it enabled. Microsoft does not recommend disabling it, some Windows services (Xbox, Teredo) and many CDNs/servers use IPv6. It does NOT improve ping. Disable only if your ISP gives broken IPv6 (slow page loads, DNS hangs) - and check DNS first." }
+    "MsBridge"    = @{ Rec = "OPT"; Name = "Network Bridge"
+        Why = "Only active if you created a bridge between adapters yourself. Don't use a bridge - disable it, you lose nothing." }
+    "vms_pp"      = @{ Rec = "OPT"; Name = "Hyper-V Extensible Virtual Switch"
+        Why = "Needed for Hyper-V, WSL2, Docker, bridged virtual machines. Don't use virtualization - can be disabled, but there is no gain. Better leave it." }
+    "ms_tcpip"    = @{ Rec = "KEEP"; Name = "Internet Protocol Version 4 (TCP/IPv4)"
+        Why = "The foundation of the internet. Disable it and you have no network at all. DO NOT TOUCH." }
+    "WfpLwf"      = @{ Rec = "KEEP"; Name = "Windows Filtering Platform (WFP)"
+        Why = "Windows Firewall, antivirus and VPNs run on it. Disable it and you break protection and VPN. DO NOT TOUCH." }
+    "ms_ndiscap"  = @{ Rec = "KEEP"; Name = "NDIS Capture (Wireshark)"
+        Why = "Only used while capturing traffic (Wireshark, netsh trace). Slows nothing down when you are not capturing. Leave it." }
+    "FI_Lwf"      = @{ Rec = "KEEP"; Name = "Windows service filter (FI_Lwf)"
+        Why = "Internal Windows LWF filter. No benefit from disabling, but there is a risk of breakage. DO NOT TOUCH." }
+    "nt_ndextlag" = @{ Rec = "KEEP"; Name = "NIC Teaming extension"
+        Why = "Internal Windows extension for teaming. Harmless. Leave it." }
+}
+
+# standard Windows components - re-enabled by the "Restore defaults" key
+$script:CompDefaults = @("ms_lltdio","ms_rspndr","ms_implat","ms_pacer","ms_rmcast","ms_lldp","ms_tcpip6","ms_msclient","ms_server","ms_tcpip")
+
+function Get-RecTag {
+    param([string]$Rec)
+    switch ($Rec) {
+        "OFF"   { return @("DISABLE  ", "Magenta") }
+        "OPT"   { return @("OPTIONAL ", "Yellow") }
+        "KEEP"  { return @("KEEP     ", "Green") }
+        default { return @("unknown  ", "DarkGray") }
+    }
+}
+
+function Show-ComponentGuide {
+    Show-Screen
+    Write-Head "Guide: what to disable, what to keep, and why"
+    $groups = @(
+        @("OFF",  "DISABLE - safe, no benefit for games/work", "Magenta"),
+        @("OPT",  "OPTIONAL - depends on what you use",   "Yellow"),
+        @("KEEP", "KEEP - touching these breaks networking, protection or VPN",         "Green")
+    )
+    foreach ($g in $groups) {
+        Write-Host ""
+        Write-Host ("  " + $g[1]) -ForegroundColor $g[2]
+        foreach ($id in $script:ComponentOrder) {
+            $i = $script:ComponentInfo[$id]
+            if ($i.Rec -ne $g[0]) { continue }
+            Write-Host ("   - {0}" -f $i.Name) -ForegroundColor White -NoNewline
+            Write-Host ("  ({0})" -f $id) -ForegroundColor DarkGray
+            Write-Wrapped $i.Why 6 76 Gray
+        }
+    }
+    Write-Host ""
+    Write-Host "  Honest note on the effect:" -ForegroundColor Cyan
+    Write-Wrapped "Disabling these components does NOT lower ping by milliseconds. The real benefit is different: less background network noise (LLDP/LLTD/multicast), fewer open services (security) and a cleaner protocol list. What really affects ping are the adapter presets (Interrupt Moderation, EEE, power saving) and DNS." 4 78 Gray
+    Write-Host ""
+    Write-Host "  My everyday set: disable everything marked DISABLE. If you have no network folders/printer - disable both SMB items too." -ForegroundColor Gray
+    Write-Host "  Disable QoS and IPv6 deliberately, not 'just in case'." -ForegroundColor DarkYellow
+    Wait-AnyKey
+}
+
+function Show-ComponentTable {
+    param($Adapter, $Bindings)
+    Write-Head ("Components - {0}" -f $Adapter.Name)
+    Write-Sub $Adapter.InterfaceDescription DarkGray
+    Write-Host ""
+    Write-Host ("    {0,3}  {1,-5} {2,-46} {3}" -f "#", "State", "Component", "Recommendation") -ForegroundColor DarkGray
+    $n = 0
+    foreach ($b in $Bindings) {
+        $n++
+        $info = $script:ComponentInfo[$b.ComponentID]
+        $name = if ($info) { $info.Name } else { [string]$b.DisplayName }
+        if ($name.Length -gt 45) { $name = $name.Substring(0, 45) }
+        $rec  = if ($info) { $info.Rec } else { "" }
+        $tag  = Get-RecTag $rec
+        $stTxt = if ($b.Enabled) { "ON" } else { "OFF" }
+        $stCol = if ($b.Enabled) { "Green" } else { "DarkGray" }
+        Write-Host ("    {0,3}  " -f $n) -ForegroundColor Yellow -NoNewline
+        Write-Host ("{0,-5} " -f $stTxt) -ForegroundColor $stCol -NoNewline
+        Write-Host ("{0,-46} " -f $name) -ForegroundColor White -NoNewline
+        Write-Host $tag[0] -ForegroundColor $tag[1]
+    }
+}
+
+function Set-Components {
+    # Enable / disable the given component IDs on the given adapters
+    param([string[]]$AdapterNames, [string[]]$Ids, [bool]$Enable)
+    foreach ($an in $AdapterNames) {
+        Write-Sub ("Adapter: {0}" -f $an) Cyan
+        foreach ($id in $Ids) {
+            $info = $script:ComponentInfo[$id]
+            $nm = if ($info) { $info.Name } else { $id }
+            $b = Get-NetAdapterBinding -Name $an -ComponentID $id -ErrorAction SilentlyContinue
+            if (-not $b) {
+                Write-Status "SKIP" "Yellow" ("{0,-12} not present on this adapter" -f $id) $nm
+                continue
+            }
+            if ([bool]$b.Enabled -eq $Enable) {
+                Write-Status "=   " "DarkGray" ("{0,-12} already {1}" -f $id, $(if ($Enable) { "enabled" } else { "disabled" })) $nm
+                continue
+            }
+            try {
+                if ($Enable) { Enable-NetAdapterBinding  -Name $an -ComponentID $id -Confirm:$false -ErrorAction Stop }
+                else         { Disable-NetAdapterBinding -Name $an -ComponentID $id -Confirm:$false -ErrorAction Stop }
+                Write-Status "OK  " "Green" ("{0,-12} -> {1}" -f $id, $(if ($Enable) { "ENABLED" } else { "DISABLED" })) $nm
+            } catch {
+                Write-Status "FAIL" "Red" ("{0,-12} {1}" -f $id, $_.Exception.Message)
+            }
+        }
+    }
+}
+
+function Invoke-ComponentsMenu {
+    $adapter = Get-ActiveAdapter
+    if (-not $adapter) {
+        Write-Host "  No active adapter found - pick one manually." -ForegroundColor Yellow
+        $adapter = Select-AdapterManual
+        if (-not $adapter) { return }
+    }
+
+    while ($true) {
+        $adapter = Get-NetAdapter -Name $adapter.Name -ErrorAction SilentlyContinue
+        if (-not $adapter) { Write-Host "  Adapter disappeared." -ForegroundColor Red; Wait-AnyKey; return }
+        $bindings = @(Get-NetAdapterBinding -Name $adapter.Name -ErrorAction SilentlyContinue)
+
+        Show-Screen
+        Show-ComponentTable $adapter $bindings
+        Write-Host ""
+        Write-Host "    Enter number(s) separated by commas to toggle ON <-> OFF,  e.g.  1,2,5" -ForegroundColor Gray
+        Write-Host ""
+        Write-MenuItem "R" "Restore defaults" "enable all standard Windows components"
+        Write-MenuItem "I" "Guide" "what to disable, what to keep, and why" "Cyan"
+        Write-MenuItem "A" "Other adapter"
+        Write-MenuItem "0" "Back" "" "DarkGray"
+        $c = (Read-Choice).ToLower()
+
+        if ($c -eq "0") { return }
+        elseif ($c -eq "i") { Show-ComponentGuide; continue }
+        elseif ($c -eq "a") { $n = Select-AdapterManual; if ($n) { $adapter = $n }; continue }
+        elseif ($c -eq "r") {
+            Write-Head "Restoring"
+            Set-Components @($adapter.Name) $script:CompDefaults $true
+            Wait-AnyKey
+            continue
+        }
+
+        # numbers
+        $picked = @()
+        $bad = $false
+        foreach ($tok in @($c -split '[,\s;]+' | Where-Object { $_ })) {
+            $k = 0
+            if (-not [int]::TryParse($tok, [ref]$k) -or $k -lt 1 -or $k -gt $bindings.Count) { $bad = $true; break }
+            if ($picked -notcontains $k) { $picked += $k }
+        }
+        if ($bad -or $picked.Count -eq 0) { Write-Host "  Invalid choice." -ForegroundColor Red; Start-Sleep -Seconds 1; continue }
+
+        Write-Head "Applying"
+        foreach ($k in $picked) {
+            $b = $bindings[$k - 1]
+            $info = $script:ComponentInfo[$b.ComponentID]
+            if ($info -and $info.Rec -eq "KEEP") {
+                Write-Host ("  '{0}': {1}" -f $info.Name, $info.Why) -ForegroundColor Yellow
+                if (([string](Read-Host "  Touching this is NOT recommended. Sure? Type YES")) -ne "YES") {
+                    Write-Status "SKIP" "Yellow" ("{0,-12} skipped" -f $b.ComponentID)
+                    continue
+                }
+            }
+            Set-Components @($adapter.Name) @($b.ComponentID) (-not [bool]$b.Enabled)
+        }
+        Write-Host ""
+        Write-Host "  Changes take effect immediately. If the network misbehaves - 'R' restores the defaults." -ForegroundColor DarkGray
+        Wait-AnyKey
+    }
+}
+
+# =====================================================================
+#  PAGE 1: PRESETS  (target + preset on ONE page)
+# =====================================================================
+$script:Target        = "Auto"      # Auto | Manual | Both
+$script:ManualAdapter = $null
+
+function Get-TargetAdapters {
+    if ($script:Target -eq "Auto") {
+        $a = Get-ActiveAdapter
+        if (-not $a) { Write-Host "  No active adapter found." -ForegroundColor Red; return @() }
+        return @($a)
+    }
+    if ($script:Target -eq "Manual") {
+        $a = $null
+        if ($script:ManualAdapter) { $a = Get-NetAdapter -Name $script:ManualAdapter.Name -ErrorAction SilentlyContinue }
+        if (-not $a) { Write-Host "  No adapter chosen - press T and pick one." -ForegroundColor Red; return @() }
+        return @($a)
+    }
+    # Both
+    $all  = @(Get-AllPhysicalAdapters)
+    $eth  = @($all | Where-Object { (Get-AdapterKind $_) -eq "Ethernet" })
+    $wifi = @($all | Where-Object { (Get-AdapterKind $_) -eq "WiFi" })
+    if ($eth.Count -eq 0 -and $wifi.Count -eq 0) {
+        Write-Host "  Neither Ethernet nor Wi-Fi adapters were found." -ForegroundColor Red
+        return @()
+    }
+    return @($eth + $wifi)
+}
+
+function Select-Target {
+    Write-Head "Target adapter"
+    Write-Host ""
+    Write-MenuItem "1" "Auto"   "the active adapter (default route)"
+    Write-MenuItem "2" "Manual" "pick one adapter from the list"
+    Write-MenuItem "3" "Both"   "every Ethernet + Wi-Fi adapter at once"
+    Write-MenuItem "0" "Back"  "" "DarkGray"
+    $c = Read-Choice
+    if ($c -eq "1") { $script:Target = "Auto" }
+    elseif ($c -eq "2") {
+        $a = Select-AdapterManual
+        if ($a) { $script:ManualAdapter = $a; $script:Target = "Manual" }
+    }
+    elseif ($c -eq "3") { $script:Target = "Both" }
+}
+
+function Show-TargetSummary {
+    $names = @{ "Auto" = "Auto"; "Manual" = "Manual"; "Both" = "Both" }
+    Write-Host "    Target:  " -ForegroundColor Gray -NoNewline
+    foreach ($t in @("Auto","Manual","Both")) {
+        if ($script:Target -eq $t) { Write-Host (" {0} " -f $names[$t]) -ForegroundColor Black -BackgroundColor Cyan -NoNewline; Write-Host "  " -NoNewline }
+        else { Write-Host (" {0} " -f $names[$t]) -ForegroundColor DarkGray -NoNewline; Write-Host "  " -NoNewline }
+    }
+    Write-Host ""
+    $line = ""; $col = "Gray"
+    if ($script:Target -eq "Auto") {
+        $a = Get-ActiveAdapter
+        if ($a) { $line = "{0}  [{1} {2}]  {3}" -f $a.Name, (Get-AdapterVendor $a), (Get-AdapterKind $a), $a.LinkSpeed }
+        else    { $line = "no active adapter found"; $col = "Red" }
+    }
+    elseif ($script:Target -eq "Manual") {
+        if ($script:ManualAdapter) { $a = $script:ManualAdapter; $line = "{0}  [{1} {2}]" -f $a.Name, (Get-AdapterVendor $a), (Get-AdapterKind $a) }
+        else { $line = "not chosen yet - press T"; $col = "Yellow" }
+    }
+    else { $line = "all physical Ethernet + Wi-Fi adapters" }
+    Write-Host ("           └─ " + $line) -ForegroundColor $col
+}
+
+function Invoke-PresetRun {
+    param([string]$ProfileKey)
+    $targets = @(Get-TargetAdapters)
+    if ($targets.Count -eq 0) { Wait-AnyKey; return }
+
+    foreach ($a in $targets) { Show-AdapterCard $a }
+    foreach ($a in $targets) { Apply-Preset $a $ProfileKey }
+
+    Write-Head "Done"
+    Write-Host "  You can verify the applied values with this command:" -ForegroundColor Gray
+    Write-Host '  Get-NetAdapterAdvancedProperty -Name "<adapter name>" | Format-Table DisplayName,RegistryKeyword,RegistryValue -AutoSize' -ForegroundColor DarkYellow
+    Wait-AnyKey
+}
+
+function Invoke-PresetsPage {
+    while ($true) {
+        Show-Screen
+        Write-Head "Presets"
+        Write-Host ""
+        Show-TargetSummary
+        Write-Section "EVERYDAY"
+        Write-MenuItem "1" "Home"                 "power saving OFF, offloads/RSS ON, flow control + moderation ON"
+        Write-MenuItem "2" "Work laptop"         "Home + SOME power saving (EEE, Green Ethernet, SIPS)"
+        Write-Section "GAMING"
+        Write-MenuItem "3" "Gaming"              "offloads/RSS/LSO ON, flow control + moderation OFF"
+        Write-MenuItem "4" "Optimal gaming"      "Gaming preset, but Interrupt Moderation ON"
+        Write-Section "POWER / SPEED"
+        Write-MenuItem "5" "Max battery"         "longest battery life (low TX power, no wake-ups)"
+        Write-MenuItem "6" "Max speed"           "highest throughput (widest channels, max buffers)"
+        Write-Host ""
+        Write-Host "    Before every preset all adapter properties are reset to defaults and" -ForegroundColor DarkGray
+        Write-Host "    configured from scratch." -ForegroundColor DarkGray
+        Write-Host ""
+        Write-MenuItem "T" "Change target"       "Auto / Manual / Both" "Cyan"
+        Write-MenuItem "0" "Back"                "" "DarkGray"
+        $c = Read-Choice
+
+        if ($c -eq "0") { return }
+        elseif ($c -eq "t" -or $c -eq "T") { Select-Target }
+        elseif ($ProfileNames.ContainsKey($c)) { Invoke-PresetRun $ProfileNames[$c] }
+        else { Write-Host "  Invalid choice." -ForegroundColor Red; Start-Sleep -Seconds 1 }
     }
 }
 
 # ---------------------------------------------------------------------
 # Main menu
 # ---------------------------------------------------------------------
-Write-Banner
-
-:main while ($true) {
+while ($true) {
+    Show-Screen
     Write-Head "Main menu"
-    Write-Host "  1) " -ForegroundColor White -NoNewline
-    Write-Host "Auto-detect the active adapter" -ForegroundColor Gray
-    Write-Host "  2) " -ForegroundColor White -NoNewline
-    Write-Host "Select an adapter manually" -ForegroundColor Gray
-    Write-Host "  3) " -ForegroundColor White -NoNewline
-    Write-Host "Apply to both Ethernet and Wi-Fi at once" -ForegroundColor Gray
-    Write-Host "  4) " -ForegroundColor White -NoNewline
-    Write-Host "DNS: find the fastest server (DnsJumper.ini) and apply it" -ForegroundColor Gray
-    Write-Host "  0) " -ForegroundColor White -NoNewline
-    Write-Host "Exit" -ForegroundColor DarkGray
-    $mode = Read-Host "`nYour choice"
+    Write-Host ""
+    Write-MenuItem "1" "Presets"    "target adapter + preset: Home, Work, Gaming, ..."
+    Write-MenuItem "2" "DNS"        "find the fastest server and apply it"
+    Write-MenuItem "3" "Components" "LLDP / LLTD / QoS / IPv6 ... + guide on what to keep"
+    Write-Host ""
+    Write-MenuItem "0" "Exit"        "" "DarkGray"
+    $mode = Read-Choice
 
-    if ($mode -eq "0") { exit }
-
-    $applied    = $false
-    $profileKey = $null
-
-    switch ($mode) {
-
-        "1" {
-            Write-Head "Searching for the active adapter"
-            $adapter = Get-ActiveAdapter
-            if (-not $adapter) {
-                Write-Host "  No active adapter found." -ForegroundColor Red
-                continue main
-            }
-            Show-AdapterCard $adapter
-
-            $profileKey = Choose-Profile
-            if (-not $profileKey) { continue main }
-            Apply-Preset $adapter $profileKey
-            $applied = $true
-        }
-
-        "2" {
-            $adapter = Select-AdapterManual
-            if (-not $adapter) { continue main }
-            Show-AdapterCard $adapter
-
-            $profileKey = Choose-Profile
-            if (-not $profileKey) { continue main }
-            Apply-Preset $adapter $profileKey
-            $applied = $true
-        }
-
-        "3" {
-            $all = @(Get-AllPhysicalAdapters)
-            $ethAdapters  = @($all | Where-Object { (Get-AdapterKind $_) -eq "Ethernet" })
-            $wifiAdapters = @($all | Where-Object { (Get-AdapterKind $_) -eq "WiFi" })
-
-            if ($ethAdapters.Count -eq 0 -and $wifiAdapters.Count -eq 0) {
-                Write-Host "Neither Ethernet nor Wi-Fi adapters were found." -ForegroundColor Red
-                continue main
-            }
-
-            Write-Head "Adapters found for simultaneous configuration"
-            foreach ($a in $ethAdapters)  { Show-AdapterCard $a }
-            foreach ($a in $wifiAdapters) { Show-AdapterCard $a }
-
-            $profileKey = Choose-Profile
-            if (-not $profileKey) { continue main }
-
-            foreach ($a in $ethAdapters)  { Apply-Preset $a $profileKey }
-            foreach ($a in $wifiAdapters) { Apply-Preset $a $profileKey }
-            $applied = $true
-        }
-
-        "4" {
-            Invoke-DnsMenu
-            continue main
-        }
-
-        default {
-            Write-Host "Invalid choice." -ForegroundColor Red
-            continue main
-        }
-    }
-
-    if ($applied) {
-        # global (non per-adapter) tweaks: once per run
-        Apply-GlobalNetTweaks $profileKey
-
-        Write-Head "Done"
-        Write-Host "  You can verify the applied values with this command:" -ForegroundColor Gray
-        Write-Host '  Get-NetAdapterAdvancedProperty -Name "<Adapter name>" | Format-Table DisplayName,RegistryKeyword,RegistryValue -AutoSize' -ForegroundColor DarkYellow
-        if ($profileKey -eq "GamePC") {
-            Write-Host ""
-            Write-Host "  Gaming PC: reboot once so the NDIS parameters take effect." -ForegroundColor Yellow
-        }
-        Write-Host ""
-        Write-Host "  Press any key to return to the menu..." -ForegroundColor Cyan
-        $null = [System.Console]::ReadKey($true)
-    }
+    if ($mode -eq "0") { Clear-Host; exit }
+    elseif ($mode -eq "1") { Invoke-PresetsPage }
+    elseif ($mode -eq "2") { Show-Screen; Invoke-DnsMenu }
+    elseif ($mode -eq "3") { Invoke-ComponentsMenu }
+    else { Write-Host "  Invalid choice." -ForegroundColor Red; Start-Sleep -Seconds 1 }
 }
