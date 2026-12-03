@@ -62,6 +62,6 @@ These scripts modify registry settings, Windows services, and network driver pro
 
 ## Credits
 
-DnsJumper(by sordum.org) - DnsJumper.ini  DNS server list
+PowerRun(by sordum.org) - Helper for running msync/msyncc.bat
 
-BoosterX for idea to create this project (thank you <3) 
+BoosterX devs
