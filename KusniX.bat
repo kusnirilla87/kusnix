@@ -58,7 +58,7 @@ echo			█████╔╝ ██║   ██║███████╗██
 echo			██╔═██╗ ██║   ██║╚════██║██║╚██╗██║██║     ██╔██╗ 
 echo			██║  ██╗╚██████╔╝███████║██║ ╚████║██║    ██╔╝ ██╗
 echo			╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝╚═╝    ╚═╝  ╚═╝
-echo             		        Tweaker[v1.72]
+echo             		        Tweaker[v1.8]
 echo ================================================================================
 echo.
 echo			[1] Windows Tasks Configuration
@@ -71,7 +71,7 @@ echo			[4] Network Adapter (Ethernet) Configuration
 echo.
 echo			[5] Interrupts Configuration
 echo.
-echo			[6] Enable "Lock Interrupt Routing"
+echo			[6] Toggle Interrupt Routing
 echo.		
 echo.
 echo ================================================================================   		
@@ -163,6 +163,13 @@ call "C:\kusnix\mmcss\checknic.bat"
 
 
 :MMCSStweaks
+for /L %%i in (1, 1, 27) do echo.
+echo              ====================================================
+echo                 	Loading Page: MMCSS Tweaks Configuration
+echo              ====================================================
+echo                 [████████████████████████████████████████] 100%%
+echo              ====================================================
+timeout 1 >nul
 cls
 echo If your network adapter driver (Wifi,Ethernet) is NDIS-based
 echo.
