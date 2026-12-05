@@ -1,10 +1,14 @@
 ﻿param(
     [switch]$verbose,
+    [Alias('AutoOptimization')]
     [switch]$AutoOptimize,
+    [switch]$NoPrompt,
     [ValidateSet('yes','no')]
     [string]$Backup = '',
     [ValidateSet('yes','no')]
     [string]$NicMsi = '',
+    [ValidateSet('yes','no')]
+    [string]$UsbImod = '',
     [switch]$randomCPPCRatings,
     [switch]$doubleccddebug,
     [switch]$ecoresdebug,
@@ -40,6 +44,19 @@ function Measure-Function {
 }
 
 
+
+# Closures (.GetNewClosure()) run in a dynamic module whose parent scope is GLOBAL, so functions that live in the
+# script scope (script started with -File) are invisible to them. Mirror this script's functions into global scope.
+function Export-DeviceTweakerFunctionsToGlobal {
+    try {
+        $self = $PSCommandPath
+        foreach ($fn in @(Get-ChildItem -Path function:)) {
+            if ($fn.ScriptBlock -and $fn.ScriptBlock.File -and $self -and $fn.ScriptBlock.File -eq $self) {
+                Set-Item -Path ("function:global:{0}" -f $fn.Name) -Value $fn.ScriptBlock -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch { }
+}
 
 function Split-DeviceTweakerLogFields {
     param([AllowNull()][string]$Text)
@@ -3276,6 +3293,7 @@ function Set-USBIMODControlsFromValues {
     if ($imodValues -and $imodValues.Count -gt 0) {
         $typedValues = @($imodValues | ForEach-Object { [uint16]$_ })
         $ctrls.ExpectedUSBInterrupterCount = $typedValues.Count
+        $ctrls.LastIMODValues = $typedValues
 
         if ($null -ne $ctrls.NewIMOD) {
             $tagTarget = $null
@@ -3291,7 +3309,10 @@ function Set-USBIMODControlsFromValues {
 
         $allText = Format-USBIMODValueListText -values $typedValues
         if ($null -ne $ctrls.CurrentIMOD) { $ctrls.CurrentIMOD.Text = $allText }
-        if ($null -ne $ctrls.NewIMOD) { $ctrls.NewIMOD.Text = $allText }
+        if ($null -ne $ctrls.NewIMOD) {
+            $ctrls.NewIMOD.Text = $allText
+            try { Update-USBIMODTextForMode $ctrls $typedValues } catch { }
+        }
 
         if ($null -ne $ctrls.NewIMOD -and $null -ne $ctrls.IMODNsLabel) {
             Update-IMOD-NsLabel -textBox $ctrls.NewIMOD -label $ctrls.IMODNsLabel
@@ -3614,11 +3635,13 @@ if ($script:forceNDIS -and $script:forceNetAdapterCx) {
 $script:CLIMode = $false
 $script:CLIBackup  = $false
 $script:CLINicMsi  = $false
+$script:CLIUsbImod = $false
 
 if ($AutoOptimize) {
     $script:CLIMode = $true
     if ($Backup -ieq 'yes')  { $script:CLIBackup = $true }
     if ($NicMsi -ieq 'yes')  { $script:CLINicMsi = $true }
+    if ($UsbImod -ieq 'yes') { $script:CLIUsbImod = $true }
 
     $cliNdisModeFlags = New-Object System.Collections.Generic.List[string]
     $cliModeRssRequested  = $PSBoundParameters.ContainsKey('rss')  -or (Test-DebugFlagArg 'rss')
@@ -3638,6 +3661,119 @@ if ($AutoOptimize) {
     if (-not (Is-Admin)) {
         Write-Host '[CLI] ERROR: This script must run as Administrator.' -ForegroundColor Red
         exit 1
+    }
+    # ---- Mini options dialog (shown when no explicit CLI options were passed and -NoPrompt is absent) ----
+    $_explicitOpts = $PSBoundParameters.ContainsKey('Backup') -or $PSBoundParameters.ContainsKey('NicMsi') -or
+                     $PSBoundParameters.ContainsKey('UsbImod') -or ($cliNdisModeFlags.Count -gt 0)
+    if ($AutoOptimize -and -not $NoPrompt -and -not $_explicitOpts) {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            [System.Windows.Forms.Application]::EnableVisualStyles()
+            $_prefsPath = Join-Path $env:LOCALAPPDATA 'DeviceTweaker_AutoOpt_choices.json'
+            $_prefs = @{ Backup = $true; NicMsi = $true; UsbImod = $false; Ndis = 'RSS' }
+            try {
+                if (Test-Path -LiteralPath $_prefsPath) {
+                    $_saved = Get-Content -LiteralPath $_prefsPath -Raw | ConvertFrom-Json
+                    if ($null -ne $_saved.Backup)  { $_prefs.Backup  = [bool]$_saved.Backup }
+                    if ($null -ne $_saved.NicMsi)  { $_prefs.NicMsi  = [bool]$_saved.NicMsi }
+                    if ($null -ne $_saved.UsbImod) { $_prefs.UsbImod = [bool]$_saved.UsbImod }
+                    if ($_saved.Ndis -in @('RSS','IRQ','BOTH')) { $_prefs.Ndis = [string]$_saved.Ndis }
+                }
+            } catch { }
+
+            $cBack  = [System.Drawing.Color]::FromArgb(18,18,18)
+            $cText  = [System.Drawing.Color]::FromArgb(220,220,220)
+            $cAccent = [System.Drawing.Color]::FromArgb(255,90,40)
+            $dlgFont = [System.Drawing.Font]::new('Consolas', 10)
+
+            $dlg = [System.Windows.Forms.Form]::new()
+            $dlg.Text = 'Device Tweaker - Auto-Optimization'
+            $dlg.ClientSize = [System.Drawing.Size]::new(420, 300)
+            $dlg.StartPosition = 'CenterScreen'
+            $dlg.FormBorderStyle = 'FixedDialog'
+            $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.TopMost = $true
+            $dlg.BackColor = $cBack; $dlg.ForeColor = $cText; $dlg.Font = $dlgFont
+
+            $mkCheck = {
+                param($text, $top, $checked)
+                $c = [System.Windows.Forms.CheckBox]::new()
+                $c.Text = $text; $c.Left = 20; $c.Top = $top; $c.Width = 380; $c.Height = 26
+                $c.Checked = $checked; $c.ForeColor = $cText; $c.BackColor = $cBack
+                $dlg.Controls.Add($c); return $c
+            }
+            $lblTitle = [System.Windows.Forms.Label]::new()
+            $lblTitle.Text = 'Choose what Auto-Optimization should do:'
+            $lblTitle.Left = 20; $lblTitle.Top = 16; $lblTitle.Width = 390; $lblTitle.Height = 24
+            $lblTitle.ForeColor = $cAccent
+            $dlg.Controls.Add($lblTitle)
+
+            $chkBackup = & $mkCheck 'Backup current device settings first' 50 $_prefs.Backup
+            $chkNicMsi = & $mkCheck 'Configure MSI for network adapters'   82 $_prefs.NicMsi
+            $chkImod   = & $mkCheck 'Optimize USB IMOD (needs RWEverything)' 114 $_prefs.UsbImod
+
+            $lblNdis = [System.Windows.Forms.Label]::new()
+            $lblNdis.Text = 'NDIS affinity mode:'
+            $lblNdis.Left = 20; $lblNdis.Top = 156; $lblNdis.Width = 380; $lblNdis.Height = 22
+            $dlg.Controls.Add($lblNdis)
+
+            $radios = @{}
+            $rx = 20
+            foreach ($m in @('RSS','IRQ','BOTH')) {
+                $rb = [System.Windows.Forms.RadioButton]::new()
+                $rb.Text = $m; $rb.Left = $rx; $rb.Top = 182; $rb.Width = 90; $rb.Height = 26
+                $rb.ForeColor = $cText; $rb.BackColor = $cBack; $rb.Checked = ($m -eq $_prefs.Ndis)
+                $dlg.Controls.Add($rb); $radios[$m] = $rb; $rx += 100
+            }
+
+            $btnStart = [System.Windows.Forms.Button]::new()
+            $btnStart.Text = 'START'; $btnStart.Left = 200; $btnStart.Top = 240; $btnStart.Width = 100; $btnStart.Height = 36
+            $btnStart.FlatStyle = 'Flat'; $btnStart.ForeColor = $cAccent; $btnStart.BackColor = $cBack
+            $btnStart.FlatAppearance.BorderColor = $cAccent
+            $btnStart.DialogResult = [System.Windows.Forms.DialogResult]::OK
+            $btnCancelDlg = [System.Windows.Forms.Button]::new()
+            $btnCancelDlg.Text = 'CANCEL'; $btnCancelDlg.Left = 310; $btnCancelDlg.Top = 240; $btnCancelDlg.Width = 90; $btnCancelDlg.Height = 36
+            $btnCancelDlg.FlatStyle = 'Flat'; $btnCancelDlg.ForeColor = $cText; $btnCancelDlg.BackColor = $cBack
+            $btnCancelDlg.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(100,100,100)
+            $btnCancelDlg.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+            $dlg.Controls.Add($btnStart); $dlg.Controls.Add($btnCancelDlg)
+            $dlg.AcceptButton = $btnStart; $dlg.CancelButton = $btnCancelDlg
+
+            $dlgResult = $dlg.ShowDialog()
+            if ($dlgResult -ne [System.Windows.Forms.DialogResult]::OK) {
+                Write-Host '[CLI] Cancelled by user.' -ForegroundColor Yellow
+                exit 0
+            }
+            $_ndisPick = 'RSS'
+            foreach ($m in $radios.Keys) { if ($radios[$m].Checked) { $_ndisPick = $m } }
+            $script:CLIBackup  = [bool]$chkBackup.Checked
+            $script:CLINicMsi  = [bool]$chkNicMsi.Checked
+            $script:CLIUsbImod = [bool]$chkImod.Checked
+            $script:CLINdisAffinityMode = $_ndisPick
+            $Backup = if ($script:CLIBackup) { 'yes' } else { 'no' }
+            $NicMsi = if ($script:CLINicMsi) { 'yes' } else { 'no' }
+            $UsbImod = if ($script:CLIUsbImod) { 'yes' } else { 'no' }
+            try {
+                @{ Backup = $script:CLIBackup; NicMsi = $script:CLINicMsi; UsbImod = $script:CLIUsbImod; Ndis = $_ndisPick } |
+                    ConvertTo-Json | Set-Content -LiteralPath $_prefsPath -Encoding UTF8
+            } catch { }
+            $dlg.Dispose()
+        } catch {
+            Write-Host "[CLI] Options dialog failed ($($_.Exception.Message)); using defaults." -ForegroundColor Yellow
+        }
+    }
+
+    # Background run: hide the console unless -verbose was passed explicitly
+    if ($AutoOptimize -and -not $PSBoundParameters.ContainsKey('verbose')) {
+        try {
+            if (-not ('DeviceTweaker.ConsoleWin' -as [type])) {
+                Add-Type -Namespace DeviceTweaker -Name ConsoleWin -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+'@
+            }
+            $_cw = [DeviceTweaker.ConsoleWin]::GetConsoleWindow()
+            if ($_cw -ne [System.IntPtr]::Zero) { [void][DeviceTweaker.ConsoleWin]::ShowWindow($_cw, 0) }
+        } catch { }
     }
     $verbose = [switch]::new($true)
     Write-Host ''
@@ -6836,7 +6972,7 @@ function Set-PreferredCCDConfigLine {
 }
 
 if (@($script:PhysicalCoreTopology).Count -eq 2) {
-    Write-Host "[CORES] WARNING: Auto Optimization does not support 2-core CPUs yet (only 1 usable core remains after reserving core 0 - not enough to split devices)." -ForegroundColor Yellow
+    Write-Host "[CORES] 2-core CPU: Auto Optimization uses a simple split (input devices on core 1, GPU/network/audio on core 0)." -ForegroundColor Yellow
 }
 
 function Get-CPPCCheckboxText {
@@ -7744,7 +7880,7 @@ function Get-NetworkAdapterAffinityRegistryPath($device) {
 function Get-AffinityHexForCore($assignmentCore, $logicalCores) {
     $numDigits = $FixedByteLength * 2
     $fmt = "{0:X$numDigits}"
-    return $fmt -f (1 -shl $assignmentCore)
+    return $fmt -f ([int64]1 -shl $assignmentCore)
 }
 
 function Calculate-AffinityHex($checkboxes) {
@@ -7752,7 +7888,7 @@ function Calculate-AffinityHex($checkboxes) {
     foreach ($chk in $checkboxes) {
         if ($chk.Checked) {
             $coreNum = [int]$chk.Tag
-            $mask = $mask -bor (1 -shl $coreNum)
+            $mask = $mask -bor ([int64]1 -shl $coreNum)
         }
     }
     return "0x" + $mask.ToString("X")
@@ -7762,7 +7898,7 @@ function Set-CheckboxesFromAffinity($checkboxes, $affinityHex) {
     try { $maskInt = [Convert]::ToInt64($affinityHex, 16) } catch { $maskInt = 0 }
     foreach ($chk in $checkboxes) {
         $core = [int]$chk.Tag
-        if (($maskInt -band (1 -shl $core)) -ne 0) { $chk.Checked = $true } else { $chk.Checked = $false }
+        if (($maskInt -band ([int64]1 -shl $core)) -ne 0) { $chk.Checked = $true } else { $chk.Checked = $false }
     }
 }
 
@@ -8023,6 +8159,408 @@ function Clear-DeviceAffinity($registryPath) {
         }
     } catch { }
     return $false
+}
+
+# ======================================================================
+#  Power Saving / Mouse Throttle / USB IMOD "Mode" helpers
+#  (added: matches the C# build's Power Saving, Mouse Throttle, Mode controls)
+# ======================================================================
+$script:RawMouseThrottleRegSubKey = 'Control Panel\Mouse'   # HKCU (per Windows 11 22H2+ win32kbase)
+$script:RawMouseThrottleValueName = 'RawMouseThrottleDuration'
+$script:RawMouseThrottleHzItems   = @('50Hz','100Hz','125Hz','200Hz','250Hz','500Hz','1000Hz')   # 20,10,8,5,4,2,1 ms
+$script:RawMouseThrottleDefaultMs = 8
+$script:UsbImodModeItems          = @('XHCI','Interrupters','Devices')
+$script:UsbImodDefaultInterval    = [uint16]0xC8
+$script:_allMouseThrottleControls = [System.Collections.Generic.List[object]]::new()
+$script:_mtSyncing = $false
+
+function Get-DeviceRegKeyRelative($registryPath, [string]$subPath = '') {
+    $rel = Get-RelativeRegistryPath $registryPath
+    if ([string]::IsNullOrWhiteSpace([string]$rel)) { return $null }
+    if ($subPath) { return "$rel\$subPath" }
+    return [string]$rel
+}
+
+# ---------------- USB controller power saving ----------------------------
+# Enabled  = Windows may idle / selective-suspend the controller (default)
+# Disabled = EnhancedPowerManagementEnabled=0, AllowIdleIrpInD3=0, WDF\IdleInWorkingState=0
+function Get-DeviceClassKeyRelative($registryPath) {
+    $rel = Get-DeviceRegKeyRelative $registryPath
+    if (-not $rel) { return $null }
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rel, $false)
+        if ($null -eq $k) { return $null }
+        try { $drv = [string]$k.GetValue('Driver', '') } finally { $k.Close() }
+        if ($drv) { return "SYSTEM\CurrentControlSet\Control\Class\$drv" }
+    } catch { }
+    return $null
+}
+
+# PnPCapabilities bit 0x08 = "do not allow the computer to turn off this device"; other bits are preserved
+function Get-PnPPowerDownAllowed([string]$classRel) {
+    try {
+        if (-not $classRel) { return $true }
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($classRel, $false)
+        if ($null -eq $k) { return $true }
+        try {
+            $v = $k.GetValue('PnPCapabilities', $null)
+            if ($null -ne $v -and (([int]$v -band 0x08) -ne 0)) { return $false }
+        } finally { $k.Close() }
+    } catch { }
+    return $true
+}
+
+function Set-PnPPowerDownAllowed([string]$classRel, [bool]$allow) {
+    try {
+        if (-not $classRel) { return $false }
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($classRel, $true)
+        if ($null -eq $k) { return $false }
+        try {
+            $cur = $k.GetValue('PnPCapabilities', $null)
+            $v = if ($null -ne $cur) { [int]$cur } else { 0 }
+            if ($allow) { $v = $v -band (-bnot 0x08) } else { $v = $v -bor 0x08 }
+            if ($v -eq 0) { $k.DeleteValue('PnPCapabilities', $false) }
+            else { $k.SetValue('PnPCapabilities', [int]$v, [Microsoft.Win32.RegistryValueKind]::DWord) }
+        } finally { $k.Close() }
+        return $true
+    } catch { return $false }
+}
+
+# Live (no reboot) change through WMI MSPower_DeviceEnable where the driver exposes it
+function Set-DevicePowerWmi($device, [bool]$enabled) {
+    try {
+        $idPath = if ($device.Category -eq 'Network' -and $device.PSObject.Properties.Name -contains 'ConfigPath' -and $device.ConfigPath) { $device.ConfigPath } else { $device.RegistryPath }
+        $leaf = Split-Path -Leaf ([string]$idPath)
+        if ([string]::IsNullOrWhiteSpace($leaf)) { return $false }
+        $inst = @(Get-CimInstance -Namespace 'root\WMI' -ClassName MSPower_DeviceEnable -ErrorAction Stop |
+                  Where-Object { $_.InstanceName -like ('*' + $leaf + '*') })
+        if ($inst.Count -eq 0) { return $false }
+        foreach ($i in $inst) { Set-CimInstance -InputObject $i -Property @{ Enable = $enabled } -ErrorAction Stop }
+        return $true
+    } catch { return $false }
+}
+
+function Get-UsbPowerSavingEnabled($registryPath) {
+    try {
+        $rel = Get-DeviceRegKeyRelative $registryPath 'Device Parameters'
+        if ($rel) {
+            $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rel, $false)
+            if ($null -ne $k) {
+                try {
+                    foreach ($n in @('EnhancedPowerManagementEnabled','SelectiveSuspendEnabled')) {
+                        $v = $k.GetValue($n, $null)
+                        if ($null -ne $v -and [int]$v -eq 0) { return $false }
+                    }
+                } finally { $k.Close() }
+            }
+        }
+    } catch { }
+    return $true
+}
+
+function Set-UsbPowerSaving($registryPath, [bool]$enabled) {
+    try {
+        $rel = Get-DeviceRegKeyRelative $registryPath 'Device Parameters'
+        if (-not $rel) { return $false }
+        $hklm = [Microsoft.Win32.Registry]::LocalMachine
+        if ($enabled) {
+            $k = $hklm.OpenSubKey($rel, $true)
+            if ($null -ne $k) {
+                try { foreach ($n in @('EnhancedPowerManagementEnabled','SelectiveSuspendEnabled','AllowIdleIrpInD3')) { $k.DeleteValue($n, $false) } } finally { $k.Close() }
+            }
+            $kw = $hklm.OpenSubKey("$rel\WDF", $true)
+            if ($null -ne $kw) { try { $kw.DeleteValue('IdleInWorkingState', $false) } finally { $kw.Close() } }   # left by an earlier build
+        } else {
+            $k = $hklm.CreateSubKey($rel, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
+            if ($null -eq $k) { return $false }
+            try {
+                $k.SetValue('EnhancedPowerManagementEnabled', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                $k.SetValue('SelectiveSuspendEnabled', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+            } finally { $k.Close() }
+        }
+        [void](Set-PnPPowerDownAllowed (Get-DeviceClassKeyRelative $registryPath) $enabled)
+        return $true
+    } catch { return $false }
+}
+
+# USB selective suspend in the ACTIVE power plan (AC + DC)
+function Set-UsbSelectiveSuspendPowerPlan([bool]$enabled) {
+    $v = if ($enabled) { '1' } else { '0' }
+    try {
+        & powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVESUSPEND $v 2>&1 | Out-Null
+        $ok = ($LASTEXITCODE -eq 0)
+        & powercfg.exe /setdcvalueindex SCHEME_CURRENT SUB_USB USBSELECTIVESUSPEND $v 2>&1 | Out-Null
+        $ok = $ok -and ($LASTEXITCODE -eq 0)
+        & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
+        return $ok
+    } catch { return $false }
+}
+
+# ---------------- NIC power saving ---------------------------------------
+# Enabled  = "Allow the computer to turn off this device" (PnPCapabilities bits 0x18 clear)
+# Disabled = PnPCapabilities=0x18 and *EEE=0 (only if the driver exposes it)
+function Get-NicPowerSavingEnabled($classPath) {
+    return (Get-PnPPowerDownAllowed (Get-DeviceRegKeyRelative $classPath))
+}
+
+function Set-NicPowerSaving($classPath, [bool]$enabled) {
+    return (Set-PnPPowerDownAllowed (Get-DeviceRegKeyRelative $classPath) $enabled)
+}
+
+# Which registry key holds the power-saving values for a device
+function Get-DevicePowerSavingPath($device) {
+    if ($device.Category -eq 'Network') {
+        # NDIS: class key (same key that holds *RssBaseProcNumber). Cx: class path when known.
+        if ($device.PSObject.Properties.Name -contains 'RegistryPath' -and $device.RegistryPath) { return $device.RegistryPath }
+        return $null
+    }
+    return $device.RegistryPath
+}
+
+function Test-DevicePowerSavingSupported($device) {
+    return ($device.Category -eq 'USB' -or $device.Category -eq 'Network')
+}
+
+function Get-DevicePowerSavingEnabled($device) {
+    $p = Get-DevicePowerSavingPath $device
+    if (-not $p) { return $true }
+    if ($device.Category -eq 'USB') { return (Get-UsbPowerSavingEnabled $p) }
+    return (Get-NicPowerSavingEnabled $p)
+}
+
+function Set-DevicePowerSaving($device, [bool]$enabled) {
+    $p = Get-DevicePowerSavingPath $device
+    if (-not $p) { return $false }
+    $ok = if ($device.Category -eq 'USB') { Set-UsbPowerSaving $p $enabled } else { Set-NicPowerSaving $p $enabled }
+    if ($ok) { [void](Set-DevicePowerWmi $device $enabled) }   # best effort: applies immediately when the driver allows it
+    return $ok
+}
+
+# ---------------- Raw mouse throttle (Windows 11 22H2+) -------------------
+function Get-WindowsBuildNumber {
+    try { return [int](Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'CurrentBuildNumber' -ErrorAction Stop) }
+    catch { return 0 }
+}
+
+function Test-RawMouseThrottleSupported { return ((Get-WindowsBuildNumber) -ge 22621) }
+
+function ConvertTo-RawMouseThrottleDurationMs([string]$hzText) {
+    $digits = [regex]::Replace([string]$hzText, '[^0-9]', '')
+    $hz = 0
+    if (-not [int]::TryParse($digits, [ref]$hz) -or $hz -le 0) { $hz = 125 }
+    return [Math]::Min(20, [Math]::Max(1, [int][Math]::Round(1000.0 / $hz)))   # Windows accepts 1-20 ms
+}
+
+function ConvertTo-RawMouseThrottleHzText([int]$durationMs) {
+    if ($durationMs -le 0) { $durationMs = $script:RawMouseThrottleDefaultMs }
+    $best = $script:RawMouseThrottleHzItems[0]
+    $bestDelta = [double]::MaxValue
+    foreach ($item in $script:RawMouseThrottleHzItems) {
+        $d = [Math]::Abs((ConvertTo-RawMouseThrottleDurationMs $item) - $durationMs)
+        if ($d -lt $bestDelta) { $bestDelta = $d; $best = $item }
+    }
+    return $best
+}
+
+# Enabled = a custom RawMouseThrottleDuration is present; Disabled = value removed (Windows default)
+function Get-RawMouseThrottleState {
+    $state = @{ Supported = $false; Enabled = $false; DurationMs = $script:RawMouseThrottleDefaultMs; HzText = '125Hz' }
+    if (-not (Test-RawMouseThrottleSupported)) { return $state }
+    $state.Supported = $true
+    try {
+        $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:RawMouseThrottleRegSubKey, $false)
+        if ($null -ne $k) {
+            try {
+                $v = $k.GetValue($script:RawMouseThrottleValueName, $null)
+                if ($null -ne $v) {
+                    $state.Enabled = $true
+                    $state.DurationMs = [int]$v
+                }
+            } finally { $k.Close() }
+        }
+    } catch { }
+    $state.HzText = ConvertTo-RawMouseThrottleHzText $state.DurationMs
+    return $state
+}
+
+function Set-RawMouseThrottle([bool]$enabled, [int]$durationMs) {
+    if (-not (Test-RawMouseThrottleSupported)) { return $false }
+    try {
+        if ($enabled) {
+            $ms = [Math]::Min(20, [Math]::Max(1, $durationMs))
+            $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($script:RawMouseThrottleRegSubKey, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
+            if ($null -eq $k) { return $false }
+            try { $k.SetValue($script:RawMouseThrottleValueName, [int]$ms, [Microsoft.Win32.RegistryValueKind]::DWord) }
+            finally { $k.Close() }
+        } else {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:RawMouseThrottleRegSubKey, $true)
+            if ($null -ne $k) {
+                try { $k.DeleteValue($script:RawMouseThrottleValueName, $false) } finally { $k.Close() }
+            }
+        }
+        return $true
+    } catch { return $false }
+}
+
+function Get-RawMouseThrottleCurrentText {
+    $s = Get-RawMouseThrottleState
+    if (-not $s.Supported) { return 'current: unavailable (Windows 11 22H2+)' }
+    if ($s.Enabled) { return ('current: custom {0} ms ({1})' -f $s.DurationMs, $s.HzText) }
+    return ('current: Windows default ({0} ms)' -f $script:RawMouseThrottleDefaultMs)
+}
+
+# ---------------- USB IMOD "Mode": XHCI / Interrupters / Devices ----------
+function ConvertTo-USBIMODRoleName([string]$label) {
+    $n = ([regex]::Replace([string]$label, '\s+\d+\s*Hz\s*$', '')).Trim()
+    if ($n -match '(?i)mouse')                                  { return 'Mouse' }
+    if ($n -match '(?i)keyboard|kbd')                           { return 'Keyboard' }
+    if ($n -match '(?i)audio|headset|headphone|speaker|mic')    { return 'Audio' }
+    if ($n -match '(?i)gamepad|controller')                     { return 'Gamepad' }
+    if ($n -match '(?i)webcam|camera')                          { return 'Webcam' }
+    return $n
+}
+
+function Get-USBIMODModeFromCtrls($ctrls) {
+    if ($null -ne $ctrls -and $ctrls.ContainsKey('ImodModeCombo') -and $null -ne $ctrls.ImodModeCombo -and $null -ne $ctrls.ImodModeCombo.SelectedItem) {
+        return [string]$ctrls.ImodModeCombo.SelectedItem
+    }
+    return 'Interrupters'
+}
+
+function Get-USBIMODInterrupterDeviceMapFromCtrls($ctrls) {
+    if ($null -ne $ctrls -and $ctrls.ContainsKey('IMODNsLabel') -and $null -ne $ctrls.IMODNsLabel -and
+        $ctrls.IMODNsLabel.Tag -is [hashtable] -and $ctrls.IMODNsLabel.Tag.ContainsKey('InterrupterDeviceMap')) {
+        return $ctrls.IMODNsLabel.Tag['InterrupterDeviceMap']
+    }
+    return $null
+}
+
+# role -> value for every role seen on an interrupter (lowest value wins when several share one)
+function Get-USBIMODRoleValuesFromVector([uint16[]]$values, $intrDevMap) {
+    $result = [ordered]@{}
+    if ($null -eq $values -or $null -eq $intrDevMap) { return $result }
+    foreach ($idx in @($intrDevMap.Keys | Sort-Object { [int]$_ })) {
+        $i = [int]$idx
+        if ($i -lt 0 -or $i -ge $values.Count) { continue }
+        foreach ($label in @($intrDevMap[$idx])) {
+            $role = ConvertTo-USBIMODRoleName $label
+            if (-not $role) { continue }
+            if (-not $result.Contains($role) -or [int]$values[$i] -lt [int]$result[$role]) { $result[$role] = [uint16]$values[$i] }
+        }
+    }
+    return $result
+}
+
+function Format-USBIMODDevicesText($roleValues) {
+    if ($null -eq $roleValues -or $roleValues.Count -eq 0) { return '' }
+    $parts = foreach ($role in $roleValues.Keys) { '{0}=0x{1:X}' -f $role, ([uint16]$roleValues[$role]) }
+    return ($parts -join ', ')
+}
+
+function Parse-USBIMODDevicesText([string]$text) {
+    $result = [ordered]@{}
+    $raw = if ($null -eq $text) { '' } else { $text.Trim() }
+    if ($raw -eq '') { throw 'Enter device values like Mouse=0x0, Keyboard=0xC8.' }
+    foreach ($token in @($raw -split '[,;|]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        $m = [regex]::Match($token.Trim(), '^([A-Za-z][A-Za-z0-9 _\-]*?)\s*[=:]\s*(0x)?([0-9A-Fa-f]{1,4})$')
+        if (-not $m.Success) { throw "Invalid device value: $($token.Trim())  (expected Role=0xHHHH)" }
+        $result[$m.Groups[1].Value.Trim()] = [uint16][Convert]::ToUInt16($m.Groups[3].Value, 16)
+    }
+    return $result
+}
+
+# Build a per-interrupter vector from role values. Interrupters with no matching role keep $baseValues.
+function Convert-USBIMODDevicesToVector($roleValues, $intrDevMap, [int]$count, [uint16[]]$baseValues, [uint16]$defaultValue) {
+    if ($count -le 0) { throw 'Interrupter count is not known yet - wait for the controller scan to finish.' }
+    if ($null -eq $intrDevMap -or $intrDevMap.Count -eq 0) { throw 'No interrupter-to-device mapping available for this controller. Use Interrupters or XHCI mode.' }
+    $vec = New-Object 'uint16[]' $count
+    for ($i = 0; $i -lt $count; $i++) {
+        $vec[$i] = if ($null -ne $baseValues -and $i -lt $baseValues.Count) { [uint16]$baseValues[$i] } else { $defaultValue }
+    }
+    $normalized = @{}
+    foreach ($k in $roleValues.Keys) { $normalized[(ConvertTo-USBIMODRoleName $k)] = [uint16]$roleValues[$k] }
+    $matched = 0
+    foreach ($idx in $intrDevMap.Keys) {
+        $i = [int]$idx
+        if ($i -lt 0 -or $i -ge $count) { continue }
+        $best = $null
+        foreach ($label in @($intrDevMap[$idx])) {
+            $role = ConvertTo-USBIMODRoleName $label
+            if ($normalized.ContainsKey($role)) {
+                if ($null -eq $best -or [int]$normalized[$role] -lt [int]$best) { $best = [uint16]$normalized[$role] }
+            }
+        }
+        if ($null -ne $best) { $vec[$i] = $best; $matched++ }
+    }
+    if ($matched -eq 0) { throw 'None of the entered device roles were detected on this controller.' }
+    return ,$vec
+}
+
+# Canonical hex text (what Parse-USBIMODInput understands) for whatever mode is selected
+function Resolve-USBIMODTextForApply($ctrls) {
+    $text = [string]$ctrls.NewIMOD.Text
+    $mode = Get-USBIMODModeFromCtrls $ctrls
+    if ($mode -ne 'Devices') { return $text }
+    $roleValues = Parse-USBIMODDevicesText $text
+    $count = 0
+    if ($ctrls.ContainsKey('ExpectedUSBInterrupterCount')) { $count = [int]$ctrls.ExpectedUSBInterrupterCount }
+    $base = $null
+    if ($ctrls.ContainsKey('LastIMODValues') -and $null -ne $ctrls.LastIMODValues) { $base = [uint16[]]@($ctrls.LastIMODValues) }
+    $vec = Convert-USBIMODDevicesToVector $roleValues (Get-USBIMODInterrupterDeviceMapFromCtrls $ctrls) $count $base $script:UsbImodDefaultInterval
+    return (Format-USBIMODValueListText -values ([uint16[]]$vec))
+}
+
+# Re-render the text box for the selected mode from a vector of per-interrupter values
+function Update-USBIMODTextForMode($ctrls, [uint16[]]$values) {
+    if ($null -eq $ctrls -or $null -eq $ctrls.NewIMOD) { return }
+    $mode = Get-USBIMODModeFromCtrls $ctrls
+    $tagInfo = $ctrls.NewIMOD.Tag
+    if ($tagInfo -is [hashtable] -and $tagInfo.ContainsKey('OrigTag') -and $tagInfo.OrigTag -is [hashtable]) { $tagInfo = $tagInfo.OrigTag }
+    $text = $null
+    $free = $false
+    if ($null -ne $values -and $values.Count -gt 0) {
+        switch ($mode) {
+            'XHCI' {
+                $min = ($values | Measure-Object -Minimum).Minimum
+                $text = Format-USBIMODValueHex -value ([uint16]$min)
+            }
+            'Devices' {
+                $rv = Get-USBIMODRoleValuesFromVector $values (Get-USBIMODInterrupterDeviceMapFromCtrls $ctrls)
+                if ($rv.Count -gt 0) { $text = Format-USBIMODDevicesText $rv; $free = $true }
+            }
+        }
+    }
+    if ($null -eq $text) {
+        # Interrupters mode, or Devices without a map: show the raw vector
+        if ($null -ne $values -and $values.Count -gt 0) { $text = Format-USBIMODValueListText -values $values } else { return }
+    }
+    if ($tagInfo -is [hashtable]) { $tagInfo['FreeText'] = $free }
+    $ctrls.NewIMOD.Text = $text
+}
+
+function Get-USBIMODModeDescription([string]$mode) {
+    switch ($mode) {
+        'XHCI'         { return 'one value for the whole controller' }
+        'Interrupters' { return 'one value per interrupter' }
+        default        { return 'detected USB device roles' }
+    }
+}
+
+function Get-AutoOptUsbImodRoleProfile([string]$rolesText) {
+    $rv = [ordered]@{}
+    if ($rolesText -match '(?i)\bMouse\b')    { $rv['Mouse']    = [uint16]0 }
+    if ($rolesText -match '(?i)\bKeyboard\b') { $rv['Keyboard'] = $script:UsbImodDefaultInterval }
+    if ($rolesText -match '(?i)\b(Audio|Microphone|Speaker|Headset|Headphones?)\b') { $rv['Audio'] = [uint16]0xFA0 }
+    if ($rolesText -match '(?i)\b(Gamepad|Controller)\b') { $rv['Gamepad'] = $script:UsbImodDefaultInterval }
+    if ($rolesText -match '(?i)\bWebcam\b')   { $rv['Webcam']   = $script:UsbImodDefaultInterval }
+    return $rv
+}
+
+function Test-USBIMODFreeText($textBox) {
+    if ($null -eq $textBox) { return $false }
+    $t = $textBox.Tag
+    if ($t -is [hashtable] -and $t.ContainsKey('OrigTag') -and $t.OrigTag -is [hashtable]) { $t = $t.OrigTag }
+    return ($t -is [hashtable] -and $t.ContainsKey('FreeText') -and [bool]$t.FreeText)
 }
 
 function Get-HIDDevicesWithUSBControllers {
@@ -11204,6 +11742,7 @@ $_asyncDevAddr = [PowerShell]::Create()
 })
 $_asyncDevAddrHandle = $_asyncDevAddr.BeginInvoke()
 
+Export-DeviceTweakerFunctionsToGlobal
 $_sw_device_list = [System.Diagnostics.Stopwatch]::StartNew()
 
 $deviceList = [System.Collections.Generic.List[object]]::new()
@@ -11395,7 +11934,7 @@ function Refresh-DeviceUI {
 
             if ($selectedBase -ge 0) {
                 $maskInt = 0
-                foreach ($c in $selectedSet) { $maskInt = $maskInt -bor (1 -shl $c) }
+                foreach ($c in $selectedSet) { $maskInt = $maskInt -bor ([int64]1 -shl $c) }
                 $displayVal = "0x" + ([Convert]::ToString($maskInt,16)).ToUpper()
             } else {
                 $displayVal = "0x0"
@@ -11462,10 +12001,11 @@ function Refresh-DeviceUI {
         }
         $priority = Get-CurrentPriority $priPath
         switch ($priority) {
-            1 { $ctrls.PriorityCombo.SelectedIndex = 0 }
-            2 { $ctrls.PriorityCombo.SelectedIndex = 1 }
-            3 { $ctrls.PriorityCombo.SelectedIndex = 2 }
-            default { $ctrls.PriorityCombo.SelectedIndex = 1 }
+            0 { $ctrls.PriorityCombo.SelectedIndex = 0 }
+            1 { $ctrls.PriorityCombo.SelectedIndex = 1 }
+            2 { $ctrls.PriorityCombo.SelectedIndex = 2 }
+            3 { $ctrls.PriorityCombo.SelectedIndex = 3 }
+            default { $ctrls.PriorityCombo.SelectedIndex = 2 }
         }
 
         if (-not ($device.Category -eq "Network" -and $device.Role -eq "NDIS")) {
@@ -11506,6 +12046,7 @@ function Backup-DeviceSettings {
     $backupData = @{
         Devices = @()
         ReservedCpuSets = $null
+        MouseThrottle = $null
         Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     }
 
@@ -11650,8 +12191,25 @@ function Backup-DeviceSettings {
             $deviceData.Policy = Get-CurrentDevicePolicy $policyReadPath
         }
 
+        # Power Saving state (USB controllers / network adapters)
+        try {
+            if (Test-DevicePowerSavingSupported $device) {
+                $deviceData.PowerSavingEnabled = [bool](Get-DevicePowerSavingEnabled $device)
+            }
+        } catch { }
+
         $backupData.Devices += $deviceData
     }
+
+    # Raw mouse throttle (HKCU\Control Panel\Mouse)
+    try {
+        $mtState = Get-RawMouseThrottleState
+        $backupData.MouseThrottle = @{
+            Supported  = [bool]$mtState.Supported
+            Enabled    = [bool]$mtState.Enabled
+            DurationMs = [int]$mtState.DurationMs
+        }
+    } catch { }
 
     $backupFile = Get-DeviceTweakerBackupPath -ForWrite
 
@@ -11749,6 +12307,7 @@ function Restore-DeviceSettings {
         Write-Host "  DEVICE RESTORATIONS" -ForegroundColor White
         Write-Host ("  " + ('-' * 64)) -ForegroundColor DarkGray
 
+        $script:_restoreUsbPlan = $false
         $devIndex = 0
         foreach ($deviceBackup in $backupData.Devices) {
             $devIndex++
@@ -12018,6 +12577,18 @@ function Restore-DeviceSettings {
                 }
             }
 
+            if ($null -ne $deviceBackup.PowerSavingEnabled -and (Test-DevicePowerSavingSupported $matchingDevice)) {
+                $psWant = [bool]$deviceBackup.PowerSavingEnabled
+                $psOk = Set-DevicePowerSaving $matchingDevice $psWant
+                $psLabel = if ($psWant) { 'Enabled' } else { 'Disabled' }
+                if ($psOk) {
+                    Write-Host ("      {0} : {1}" -f "Power Saving".PadRight($pad1), $psLabel)
+                } else {
+                    Write-Host ("      {0} : {1}" -f "Power Saving".PadRight($pad1), "FAILED to restore ($psLabel)") -ForegroundColor Red
+                }
+                if ($psOk -and $psWant -and $matchingDevice.Category -eq 'USB') { $script:_restoreUsbPlan = $true }
+            }
+
             if ($matchingDevice.Category -eq "Network") {
                 $fmtClassPath = Format-RegistryPathForDisplay $matchingDevice.RegistryPath
                 $fmtConfigPath = if ($matchingDevice.PSObject.Properties.Name -contains 'ConfigPath' -and $matchingDevice.ConfigPath) { Format-RegistryPathForDisplay $matchingDevice.ConfigPath } else { $null }
@@ -12026,6 +12597,16 @@ function Restore-DeviceSettings {
                     Write-Host ("        {0} : {1}" -f "Config Path".PadRight($pad1 - 2), $fmtConfigPath) -ForegroundColor DarkGray
                 }
             }
+        }
+
+        if ($script:_restoreUsbPlan) {
+            $planOk = Set-UsbSelectiveSuspendPowerPlan $true
+            Write-Host ("  {0} : {1}" -f "USB selective suspend (power plan)".PadRight(36), $(if ($planOk) { 'Enabled' } else { 'FAILED' })) -ForegroundColor $(if ($planOk) { 'White' } else { 'Red' })
+        }
+        if ($null -ne $backupData.MouseThrottle -and $backupData.MouseThrottle.Supported) {
+            $mtOk = Set-RawMouseThrottle ([bool]$backupData.MouseThrottle.Enabled) ([int]$backupData.MouseThrottle.DurationMs)
+            $mtText = if ($backupData.MouseThrottle.Enabled) { "custom $($backupData.MouseThrottle.DurationMs) ms" } else { 'Windows default' }
+            Write-Host ("  {0} : {1}" -f "Mouse Throttle".PadRight(36), $(if ($mtOk) { $mtText } else { 'FAILED' })) -ForegroundColor $(if ($mtOk) { 'White' } else { 'Red' })
         }
 
         $guiRefreshOk = $false
@@ -13663,7 +14244,7 @@ $chk.Add_MouseLeave($_hoverBlock)
             $maskInt = 0
             for ($i = 0; $i -lt $numQueues; $i++) {
                 $coreIndex = ($selectedBase + $i * $script:rssHtStep) % $logicalCount
-                $maskInt = $maskInt -bor (1 -shl $coreIndex)
+                $maskInt = $maskInt -bor ([int64]1 -shl $coreIndex)
             }
             $lblMaskValue.Text = "0x" + $maskInt.ToString("X")
         } else {
@@ -13679,7 +14260,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $msiPanel = [System.Windows.Forms.Panel]::new()
     $msiPanel.SuspendLayout()
     $msiPanel.Width = 282
-    $msiPanel.Height = if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") { 165 } else { 163 }
+    $msiPanel.Height = $(if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") { 165 } else { 163 }) + $(if ($device.Category -eq "USB" -or $device.Category -eq "Network") { 34 } else { 0 })
     $msiPanel.Left = $groupBox.Width - $msiPanel.Width - 5
     $msiPanel.Top = 20 + $bodyTopOffset
     $msiPanel.BorderStyle = "FixedSingle"
@@ -13755,6 +14336,7 @@ $chk.Add_MouseLeave($_hoverBlock)
     $cboPriority.DrawMode = $_drawMode
     $cboPriority.Add_DrawItem($script:comboDrawItemBlock)
     $cboPriority.Font = $script:fontCache12
+    $cboPriority.Items.Add("Undefined")
     $cboPriority.Items.Add("Low")
     $cboPriority.Items.Add("Normal")
     $cboPriority.Items.Add("High")
@@ -13785,10 +14367,11 @@ $chk.Add_MouseLeave($_hoverBlock)
     }
     $priority = if ($uiState) { [int]$uiState.Priority } else { Get-CurrentPriority $msiPath }
     switch ($priority) {
-        1 { $cboPriority.SelectedIndex = 0 }
-        2 { $cboPriority.SelectedIndex = 1 }
-        3 { $cboPriority.SelectedIndex = 2 }
-        default { $cboPriority.SelectedIndex = 1 }
+        0 { $cboPriority.SelectedIndex = 0 }
+        1 { $cboPriority.SelectedIndex = 1 }
+        2 { $cboPriority.SelectedIndex = 2 }
+        3 { $cboPriority.SelectedIndex = 3 }
+        default { $cboPriority.SelectedIndex = 2 }
     }
 
     $isNDIS = ($device.Category -eq "Network" -and $device.Role -eq "NDIS")
@@ -13879,7 +14462,7 @@ $chk.Add_MouseLeave($_hoverBlock)
         $script:NDISUpdating = $false
 
         $maskInt = 0
-        foreach ($c in $selectedSet) { $maskInt = $maskInt -bor (1 -shl $c) }
+        foreach ($c in $selectedSet) { $maskInt = $maskInt -bor ([int64]1 -shl $c) }
         $ctrls.MaskValue.Text = "0x" + ([Convert]::ToString($maskInt,16)).ToUpper()
     })
 
@@ -13935,6 +14518,41 @@ $cboPolicy.Items.AddRange(@(
     $_msiPanelCtrls.Add($cboPolicy)
     $msiPanel.Controls.AddRange($_msiPanelCtrls.ToArray())
 
+    $chkPowerSaving = $null
+    if (Test-DevicePowerSavingSupported $device) {
+        $_psTop = $msiPanel.Height - 34
+        $lblPowerSaving = [System.Windows.Forms.Label]::new()
+        $lblPowerSaving.Text = "Power Saving:"
+        $lblPowerSaving.AutoSize = $true
+        $lblPowerSaving.Left = 10
+        $lblPowerSaving.Top = $_psTop + 6
+        $lblPowerSaving.Font = $script:fontCache11
+        $lblPowerSaving.ForeColor = $script:colLightGray
+        $msiPanel.Controls.Add($lblPowerSaving)
+
+        $chkPowerSaving = [System.Windows.Forms.CheckBox]::new()
+        $chkPowerSaving.AutoSize = $true
+        $chkPowerSaving.Left = 150
+        $chkPowerSaving.Top = $_psTop + 4
+        $chkPowerSaving.Font = $script:fontCache11
+        $chkPowerSaving.ForeColor = $script:colLightGray
+        $chkPowerSaving.BackColor = $script:colBlack
+        $chkPowerSaving.FlatStyle = "Flat"
+        if ($script:cpuTextVerticalOffset -ne 0) {
+            $chkPowerSaving.Padding = [System.Windows.Forms.Padding]::new(0, $script:cpuTextVerticalOffset, 0, 0)
+        }
+        try { $chkPowerSaving.Checked = [bool](Get-DevicePowerSavingEnabled $device) } catch { $chkPowerSaving.Checked = $true }
+        $chkPowerSaving.Text = if ($chkPowerSaving.Checked) { "Enabled" } else { "Disabled" }
+        $chkPowerSaving.Add_Paint($script:orangeCheckPaintBlock)
+        $chkPowerSaving.Add_MouseEnter($script:checkboxHoverInvalidate)
+        $chkPowerSaving.Add_MouseLeave($script:checkboxHoverInvalidate)
+        $chkPowerSaving.Add_CheckedChanged({
+            $this.Text = if ($this.Checked) { "Enabled" } else { "Disabled" }
+            $this.Invalidate()
+        })
+        $msiPanel.Controls.Add($chkPowerSaving)
+    }
+
     if ($uiState) {
         $policyReadPath = $uiState.PolicyPath
         $policyValue = [int]$uiState.PolicyValue
@@ -13950,7 +14568,7 @@ $cboPolicy.Items.AddRange(@(
     if ($isNDIS) {
         $cboPolicy.SelectedIndex = if ($policyValue -ge 0 -and $policyValue -lt $cboPolicy.Items.Count) { $policyValue } else { 0 }
     } else {
-        $cboPolicy.SelectedIndex = $policyValue
+        $cboPolicy.SelectedIndex = if ($policyValue -ge 0 -and $policyValue -lt $cboPolicy.Items.Count) { $policyValue } else { 0 }
 
         $enableAffinity = ($policyValue -eq 4)
         foreach ($chk in $checkboxes) {
@@ -14045,7 +14663,7 @@ $cboPolicy.Items.AddRange(@(
                         }
                     }
                     $maskInt = 0
-                    foreach ($c in $selectedSet) { $maskInt = $maskInt -bor (1 -shl $c) }
+                    foreach ($c in $selectedSet) { $maskInt = $maskInt -bor ([int64]1 -shl $c) }
                     $ctrls.MaskValue.Text = "0x" + ([Convert]::ToString($maskInt,16)).ToUpper()
                 } else {
                     foreach ($chk in $ctrls.CheckBoxes) {
@@ -14388,12 +15006,12 @@ if ($device.Category -eq "USB") {
         $currentText = $this.Text
         $selectionStart = $this.SelectionStart
 
-        if ($selectionStart -lt 2 -and ($_.KeyCode -eq 'Back' -or $_.KeyCode -eq 'Delete')) {
+        if ((-not (Test-USBIMODFreeText $this)) -and $selectionStart -lt 2 -and ($_.KeyCode -eq 'Back' -or $_.KeyCode -eq 'Delete')) {
             $_.SuppressKeyPress = $true
             return
         }
 
-        if ($_.KeyCode -eq 'Home') {
+        if ($_.KeyCode -eq 'Home' -and -not (Test-USBIMODFreeText $this)) {
             $this.SelectionStart = 2
             $_.SuppressKeyPress = $true
             return
@@ -14403,6 +15021,7 @@ if ($device.Category -eq "USB") {
     $txtNewIMOD.Add_TextChanged({
         $tagInfo = if ($this.Tag -is [hashtable] -and $this.Tag.ContainsKey('OrigTag')) { $this.Tag.OrigTag } else { $this.Tag }
         $expectedCount = if ($tagInfo -is [hashtable] -and $tagInfo.ContainsKey('ExpectedCount')) { [int]$tagInfo.ExpectedCount } else { 0 }
+        if (Test-USBIMODFreeText $this) { return }
         $normalized = Normalize-HexVectorInputText -text $this.Text -maxHexDigits 4 -maxValueCount $expectedCount
         if ($normalized -cne $this.Text) {
             $this.Text = $normalized
@@ -14411,13 +15030,13 @@ if ($device.Category -eq "USB") {
     })
 
     $txtNewIMOD.Add_Click({
-        if ($this.SelectionStart -lt 2) {
+        if ((-not (Test-USBIMODFreeText $this)) -and $this.SelectionStart -lt 2) {
             $this.SelectionStart = 2
         }
     })
 
     $txtNewIMOD.Add_GotFocus({
-        if ($this.SelectionStart -lt 2) {
+        if ((-not (Test-USBIMODFreeText $this)) -and $this.SelectionStart -lt 2) {
             $this.SelectionStart = 2
         }
     })
@@ -14560,7 +15179,7 @@ $btnSave.Add_Click({
             }
 
             try {
-                $parsedUSB = Parse-USBIMODInput -text $ctrls.NewIMOD.Text -expectedCount $expectedCount
+                $parsedUSB = Parse-USBIMODInput -text (Resolve-USBIMODTextForApply $ctrls) -expectedCount $expectedCount
             } catch {
                 Show-DarkMessageBox -Message "USB IMOD for $devId is invalid:`n$($_.Exception.Message)" -Title 'Invalid USB IMOD Input' -Icon Error
                 return
@@ -14766,7 +15385,7 @@ exit /b 0
             }
 
             try {
-                $imodSettings[$devId] = Parse-USBIMODInput -text $ctrls.NewIMOD.Text -expectedCount $expectedCount
+                $imodSettings[$devId] = Parse-USBIMODInput -text (Resolve-USBIMODTextForApply $ctrls) -expectedCount $expectedCount
             } catch {
                 Show-DarkMessageBox -Message "USB IMOD for $devId is invalid:`n$($_.Exception.Message)" -Title 'Invalid USB IMOD Input' -Icon Error
                 return
@@ -14912,6 +15531,111 @@ $btnSetIMOD.Add_MouseLeave({
     $this.FlatAppearance.BorderColor = $script:colOrange
 })
 
+    # ---- Mouse Throttle + IMOD Mode (USB) ----
+    $usbExtraPanel = [System.Windows.Forms.Panel]::new()
+    $usbExtraPanel.Left = 6
+    $usbExtraPanel.Top = $imodPanel.Bottom + 4
+    $usbExtraPanel.Width = $groupBox.Width - 12
+    $usbExtraPanel.Height = 70
+    $usbExtraPanel.BackColor = [System.Drawing.Color]::Transparent
+    $groupBox.Controls.Add($usbExtraPanel)
+
+    $lblMT = [System.Windows.Forms.Label]::new()
+    $lblMT.Text = "Mouse Throttle:"; $lblMT.AutoSize = $true; $lblMT.Left = 0; $lblMT.Top = 8
+    $lblMT.Font = $script:fontCache11; $lblMT.ForeColor = $script:colLightGray
+    $usbExtraPanel.Controls.Add($lblMT)
+
+    $chkMouseThrottle = [System.Windows.Forms.CheckBox]::new()
+    $chkMouseThrottle.AutoSize = $true; $chkMouseThrottle.Left = $lblMT.Right + 12; $chkMouseThrottle.Top = 6
+    $chkMouseThrottle.Font = $script:fontCache11; $chkMouseThrottle.ForeColor = $script:colLightGray
+    $chkMouseThrottle.BackColor = $script:colBlack; $chkMouseThrottle.FlatStyle = "Flat"
+    if ($script:cpuTextVerticalOffset -ne 0) { $chkMouseThrottle.Padding = [System.Windows.Forms.Padding]::new(0, $script:cpuTextVerticalOffset, 0, 0) }
+    $chkMouseThrottle.Add_Paint($script:orangeCheckPaintBlock)
+    $chkMouseThrottle.Add_MouseEnter($script:checkboxHoverInvalidate)
+    $chkMouseThrottle.Add_MouseLeave($script:checkboxHoverInvalidate)
+    $usbExtraPanel.Controls.Add($chkMouseThrottle)
+
+    $cboMouseHz = [System.Windows.Forms.ComboBox]::new()
+    $cboMouseHz.Left = $chkMouseThrottle.Left + 110; $cboMouseHz.Top = 4; $cboMouseHz.Width = 90
+    $cboMouseHz.DropDownStyle = $_ddlStyle; $cboMouseHz.BackColor = $script:colBlack; $cboMouseHz.ForeColor = $script:colLightGray
+    $cboMouseHz.FlatStyle = "Flat"; $cboMouseHz.DrawMode = $_drawMode
+    $cboMouseHz.Add_DrawItem($script:comboDrawItemBlock); $cboMouseHz.Font = $script:fontCache12
+    foreach ($_hz in $script:RawMouseThrottleHzItems) { [void]$cboMouseHz.Items.Add($_hz) }
+    $cboMouseHz.Add_DropDown($_comboDD); $cboMouseHz.Add_DropDownClosed($_comboDDC)
+    $usbExtraPanel.Controls.Add($cboMouseHz)
+
+    $lblMTCurrent = [System.Windows.Forms.Label]::new()
+    $lblMTCurrent.AutoSize = $true; $lblMTCurrent.Left = $cboMouseHz.Right + 10; $lblMTCurrent.Top = 8
+    $lblMTCurrent.Font = $script:fontCache9; $lblMTCurrent.ForeColor = $script:colMidGray
+    $usbExtraPanel.Controls.Add($lblMTCurrent)
+
+    $_mtState = Get-RawMouseThrottleState
+    $chkMouseThrottle.Checked = [bool]($_mtState.Supported -and $_mtState.Enabled)
+    $chkMouseThrottle.Text = if ($chkMouseThrottle.Checked) { "Enabled" } else { "Disabled" }
+    $cboMouseHz.SelectedItem = $_mtState.HzText
+    if ($null -eq $cboMouseHz.SelectedItem) { $cboMouseHz.SelectedIndex = 0 }
+    $chkMouseThrottle.Enabled = [bool]$_mtState.Supported
+    $cboMouseHz.Enabled = [bool]($_mtState.Supported -and $chkMouseThrottle.Checked)
+    $lblMTCurrent.Text = Get-RawMouseThrottleCurrentText
+
+    $chkMouseThrottle.Tag = @{ Combo = $cboMouseHz }
+    $cboMouseHz.Tag = @{ Check = $chkMouseThrottle }
+    [void]$script:_allMouseThrottleControls.RemoveAll([Predicate[object]]{ param($e) $e.Check.IsDisposed })
+    [void]$script:_allMouseThrottleControls.Add(@{ Check = $chkMouseThrottle; Combo = $cboMouseHz })
+    $chkMouseThrottle.Add_CheckedChanged({
+        $this.Text = if ($this.Checked) { "Enabled" } else { "Disabled" }
+        $this.Invalidate()
+        $this.Tag.Combo.Enabled = $this.Checked
+        if ($script:_mtSyncing) { return }
+        $script:_mtSyncing = $true
+        foreach ($e in $script:_allMouseThrottleControls) {
+            if ($e.Check.IsDisposed -or [object]::ReferenceEquals($e.Check, $this)) { continue }
+            $e.Check.Checked = $this.Checked
+        }
+        $script:_mtSyncing = $false
+    })
+    $cboMouseHz.Add_SelectedIndexChanged({
+        if ($script:_mtSyncing) { return }
+        $script:_mtSyncing = $true
+        foreach ($e in $script:_allMouseThrottleControls) {
+            if ($e.Combo.IsDisposed -or [object]::ReferenceEquals($e.Combo, $this)) { continue }
+            $e.Combo.SelectedItem = $this.SelectedItem
+        }
+        $script:_mtSyncing = $false
+    })
+
+    $lblMode = [System.Windows.Forms.Label]::new()
+    $lblMode.Text = "Mode:"; $lblMode.AutoSize = $true; $lblMode.Left = 0; $lblMode.Top = 42
+    $lblMode.Font = $script:fontCache11; $lblMode.ForeColor = $script:colLightGray
+    $usbExtraPanel.Controls.Add($lblMode)
+
+    $cboImodMode = [System.Windows.Forms.ComboBox]::new()
+    $cboImodMode.Left = $lblMT.Right + 12; $cboImodMode.Top = 38; $cboImodMode.Width = 130
+    $cboImodMode.DropDownStyle = $_ddlStyle; $cboImodMode.BackColor = $script:colBlack; $cboImodMode.ForeColor = $script:colLightGray
+    $cboImodMode.FlatStyle = "Flat"; $cboImodMode.DrawMode = $_drawMode
+    $cboImodMode.Add_DrawItem($script:comboDrawItemBlock); $cboImodMode.Font = $script:fontCache12
+    foreach ($_m in $script:UsbImodModeItems) { [void]$cboImodMode.Items.Add($_m) }
+    $cboImodMode.Add_DropDown($_comboDD); $cboImodMode.Add_DropDownClosed($_comboDDC)
+    $_hasRoles = ($device.PSObject.Properties.Name -contains 'Roles' -and @($device.Roles | Where-Object { $_ }).Count -gt 0)
+    $cboImodMode.SelectedItem = if ($_hasRoles) { 'Devices' } else { 'Interrupters' }
+    $usbExtraPanel.Controls.Add($cboImodMode)
+
+    $lblModeDesc = [System.Windows.Forms.Label]::new()
+    $lblModeDesc.AutoSize = $true; $lblModeDesc.Left = $cboImodMode.Right + 10; $lblModeDesc.Top = 42
+    $lblModeDesc.Font = $script:fontCache9; $lblModeDesc.ForeColor = $script:colMidGray
+    $lblModeDesc.Text = Get-USBIMODModeDescription ([string]$cboImodMode.SelectedItem)
+    $usbExtraPanel.Controls.Add($lblModeDesc)
+    $cboImodMode.Tag = @{ Desc = $lblModeDesc }
+    $cboImodMode.Add_SelectedIndexChanged({
+        $this.Tag.Desc.Text = Get-USBIMODModeDescription ([string]$this.SelectedItem)
+        $dev = $this.Parent.Parent.Tag
+        $c = $deviceControls[$dev]
+        if ($c -and $c.ContainsKey('LastIMODValues') -and $null -ne $c.LastIMODValues) {
+            try { Update-USBIMODTextForMode $c ([uint16[]]@($c.LastIMODValues)) } catch { }
+        }
+    })
+
+
     $deviceControls[$device] = @{
         CheckBoxes    = $checkboxes;
         MaskLabel     = $lblMask;
@@ -14932,6 +15656,11 @@ $btnSetIMOD.Add_MouseLeave({
         NdisIrqToggle = $chkNdisIrqToggle;
         IMODNsLabel   = $lblIMODns;
         SecretSaveCheckbox = $chkSecretSave
+        PowerSavingCheck = $chkPowerSaving
+        MouseThrottleCheck = $chkMouseThrottle
+        MouseThrottleHz = $cboMouseHz
+        MouseThrottleCurrent = $lblMTCurrent
+        ImodModeCombo = $cboImodMode
     }
 
     function Read-AndDisplayIMOD {
@@ -14981,6 +15710,11 @@ $btnSetIMOD.Add_MouseLeave({
         NdisIrqToggle = $chkNdisIrqToggle
         IMODNsLabel   = $lblIMODns
         SecretSaveCheckbox = $chkSecretSave
+        PowerSavingCheck = $chkPowerSaving
+        MouseThrottleCheck = $chkMouseThrottle
+        MouseThrottleHz = $cboMouseHz
+        MouseThrottleCurrent = $lblMTCurrent
+        ImodModeCombo = $cboImodMode
     }
 
     if ($btnReadIMOD -ne $null) {
@@ -15046,6 +15780,7 @@ $btnSetIMOD.Add_MouseLeave({
         }
 
         try {
+            $newIMOD = Resolve-USBIMODTextForApply $ctrls
             $parsedUSBIMOD = Parse-USBIMODInput -text $newIMOD -expectedCount $expectedCount
         } catch {
             Show-DarkMessageBox -Message $_.Exception.Message -Title 'Invalid USB IMOD Input' -Icon Error
@@ -15563,6 +16298,7 @@ exit /b 0
             NICNewIMOD     = $txtNicNewIMOD
             NICIMODTimeLabel = $lblNicIMODTime
             NICIMODInfo    = $nicIMODInfo
+            PowerSavingCheck = $chkPowerSaving
         }
     }
     else {
@@ -15601,6 +16337,7 @@ exit /b 0
             NumQueues     = $nudNumQueues
             NumQueuesLabel = $lblNumQueues
             NdisIrqToggle = $chkNdisIrqToggle
+            PowerSavingCheck = $chkPowerSaving
         }
     }
 }
@@ -15652,7 +16389,7 @@ exit /b 0
                     $script:NDISUpdating = $false
 
                     $maskInt = 0
-                    foreach ($c in $selectedSet) { $maskInt = $maskInt -bor (1 -shl $c) }
+                    foreach ($c in $selectedSet) { $maskInt = $maskInt -bor ([int64]1 -shl $c) }
                     $ctrls.MaskValue.Text = "0x" + ([Convert]::ToString($maskInt,16)).ToUpper()
                 }
                 else {
@@ -15746,7 +16483,7 @@ if ($btnSaveIMOD -ne $null) {
                 }
 
                 try {
-                    $parsedUSB = Parse-USBIMODInput -text $ctrls.NewIMOD.Text -expectedCount $expectedCount
+                    $parsedUSB = Parse-USBIMODInput -text (Resolve-USBIMODTextForApply $ctrls) -expectedCount $expectedCount
                 } catch {
                     Show-DarkMessageBox -Message "USB IMOD for $devId is invalid:`n$($_.Exception.Message)" -Title 'Invalid USB IMOD Input' -Icon Error
                     return
@@ -15876,7 +16613,7 @@ exit /b 0
             }
 
             try {
-                $imodSettings[$devId] = Parse-USBIMODInput -text $ctrls.NewIMOD.Text -expectedCount $expectedCount
+                $imodSettings[$devId] = Parse-USBIMODInput -text (Resolve-USBIMODTextForApply $ctrls) -expectedCount $expectedCount
             } catch {
                 Show-DarkMessageBox -Message "USB IMOD for $devId is invalid:`n$($_.Exception.Message)" -Title 'Invalid USB IMOD Input' -Icon Error
                 return
@@ -16012,7 +16749,7 @@ $btnApply.Add_Click({
                 elseif ($l -match 'speaker|speakers')               { $tok = 'Audio' }
                 elseif ($l -match '^audio$')                        { $tok = 'Audio' }
                 elseif ($l -match 'keyboard|kbd')                   { $tok = 'Keyboard' }
-                elseif ($l -match 'mouse|ms')                       { $tok = 'Mouse' }
+                elseif ($l -match 'mouse|^ms$')                       { $tok = 'Mouse' }
                 else                                                 { $tok = $tokRaw }
                 if (-not $normRoles.Contains($tok)) { $normRoles.Add($tok) | Out-Null }
             }
@@ -16038,7 +16775,7 @@ $btnApply.Add_Click({
                 if ($maskText -and ([int]::TryParse($maskText, [System.Globalization.NumberStyles]::HexNumber, $null, [ref]$null))) {
                     $maskInt = [Convert]::ToInt64($maskText, 16)
                     for ($i = 0; $i -lt $logicalCount; $i++) {
-                        if (($maskInt -band (1 -shl $i)) -ne 0) {
+                        if (($maskInt -band ([int64]1 -shl $i)) -ne 0) {
                             $assignedCores.Add($i) | Out-Null
                         }
                     }
@@ -16096,7 +16833,7 @@ $btnApply.Add_Click({
             if ($maskText -and ([int]::TryParse($maskText, [System.Globalization.NumberStyles]::HexNumber, $null, [ref]$null))) {
                 $maskInt = [Convert]::ToInt64($maskText, 16)
                 for ($i = 0; $i -lt $logicalCount; $i++) {
-                    if (($maskInt -band (1 -shl $i)) -ne 0) {
+                    if (($maskInt -band ([int64]1 -shl $i)) -ne 0) {
                         $assignedCores.Add($i) | Out-Null
                     }
                 }
@@ -16112,7 +16849,7 @@ $btnApply.Add_Click({
             if ($maskText -and ([int]::TryParse($maskText, [System.Globalization.NumberStyles]::HexNumber, $null, [ref]$null))) {
                 $maskInt = [Convert]::ToInt64($maskText, 16)
                 for ($i = 0; $i -lt $logicalCount; $i++) {
-                    if (($maskInt -band (1 -shl $i)) -ne 0) {
+                    if (($maskInt -band ([int64]1 -shl $i)) -ne 0) {
                         $assignedCores.Add($i) | Out-Null
                     }
                 }
@@ -16135,12 +16872,16 @@ $btnApply.Add_Click({
         if (-not $msiResult) { }
         $priorityVal = 2
         switch ($ctrls.PriorityCombo.SelectedItem) {
+            "Undefined" { $priorityVal = 0 }
             "Low" { $priorityVal = 1 }
             "Normal" { $priorityVal = 2 }
             "High" { $priorityVal = 3 }
         }
         $priResult = Set-DevicePriority $targetRegistryPath $priorityVal
         if (-not $priResult) { }
+        if ($ctrls.ContainsKey('PowerSavingCheck') -and $null -ne $ctrls.PowerSavingCheck -and -not $ctrls.PowerSavingCheck.IsDisposed) {
+            [void](Set-DevicePowerSaving $device ([bool]$ctrls.PowerSavingCheck.Checked))
+        }
 
         if (-not ($device.Category -eq "Network" -and $device.Role -eq "NDIS")) {
             $policyValue = $ctrls.PolicyCombo.SelectedIndex
@@ -16181,7 +16922,7 @@ $btnApply.Add_Click({
                 if ($maskText -and ([int]::TryParse($maskText, [System.Globalization.NumberStyles]::HexNumber, $null, [ref]$null))) {
                     $maskInt = [Convert]::ToInt64($maskText, 16)
                     for ($i = 0; $i -lt $logicalCount; $i++) {
-                        if (($maskInt -band (1 -shl $i)) -ne 0) { $assignedCores.Add($i) | Out-Null }
+                        if (($maskInt -band ([int64]1 -shl $i)) -ne 0) { $assignedCores.Add($i) | Out-Null }
                     }
                 } else {
                     foreach ($chk in $ctrls.CheckBoxes) {
@@ -16219,6 +16960,18 @@ $btnApply.Add_Click({
         }
     }
 
+    # global settings: raw mouse throttle + USB selective suspend (power plan)
+    $_mtLive = @($script:_allMouseThrottleControls | Where-Object { -not $_.Check.IsDisposed -and $_.Check.Enabled })
+    if ($_mtLive.Count -gt 0) {
+        $_mt = $_mtLive[$_mtLive.Count - 1]
+        $_ms = ConvertTo-RawMouseThrottleDurationMs ([string]$_mt.Combo.SelectedItem)
+        [void](Set-RawMouseThrottle ([bool]$_mt.Check.Checked) $_ms)
+    }
+    $_usbPs = @($deviceList | Where-Object { $_.Category -eq 'USB' } | ForEach-Object { $deviceControls[$_] } | Where-Object { $_ -and $_.PowerSavingCheck -and -not $_.PowerSavingCheck.IsDisposed })
+    if ($_usbPs.Count -gt 0) {
+        [void](Set-UsbSelectiveSuspendPowerPlan ([bool](@($_usbPs | Where-Object { $_.PowerSavingCheck.Checked }).Count -gt 0)))
+    }
+
     $occupiedCores = $occupiedCores.ToArray() | Select-Object -Unique | Sort-Object
     $occupiedCoresString = $occupiedCores -join ','
 
@@ -16235,7 +16988,7 @@ $btnApply.Add_Click({
                 $maskInt = [Convert]::ToInt64($maskValue, 16)
                 if ($maskInt -gt 0) {
                     for ($i = 0; $i -lt $logicalCount; $i++) {
-                        if (($maskInt -band (1 -shl $i)) -ne 0) {
+                        if (($maskInt -band ([int64]1 -shl $i)) -ne 0) {
                             $mouseCore = $i
                             break
                         }
@@ -16255,6 +17008,645 @@ $btnApply.Add_Click({
     }
 })
 
+# ======================================================================
+#  AUTO-OPTIMIZATION planner/applier  --  port of the C# InvokeAutoOptimization
+#  (MainForm_Tweaks_Auto.cs).  AutoAffinityPlanner.Allocate() was not part of
+#  the supplied C# file, so the allocator below is rebuilt from the role
+#  priorities, preferred/background CPU units and "input share" behaviour that
+#  the C# code and its AUTO.* log lines expose.
+# ======================================================================
+
+function Remove-DeviceInterruptPolicyValues($registryPath) {
+    $rel = Get-DeviceRegKeyRelative $registryPath
+    if (-not $rel) { return $false }
+    $ok = $true
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("$rel\Device Parameters\Interrupt Management\Affinity Policy", $true)
+        if ($null -ne $k) {
+            try {
+                $k.DeleteValue('AssignmentSetOverride', $false)
+                $k.DeleteValue('DevicePolicy', $false)
+            } finally { $k.Close() }
+        }
+        $m = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("$rel\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties", $true)
+        if ($null -ne $m) {
+            try { $m.DeleteValue('MessageNumberLimit', $false) } finally { $m.Close() }
+        }
+    } catch { $ok = $false }
+    return $ok
+}
+
+# Active network adapter: Up + best default route (lowest route+interface metric); wired wins ties.
+function Get-AutoOptActiveNetworkAdapter($DeviceList) {
+    try {
+        $nicDevs = @($DeviceList | Where-Object { $_.Category -eq 'Network' })
+        if ($nicDevs.Count -lt 2) { return $null }   # nothing to choose between
+        $up = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+        if ($up.Count -eq 0) { return $null }
+        $routes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)
+        $ifaces = @(Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+        $best = $null; $bestScore = [int]::MaxValue
+        foreach ($ad in $up) {
+            $rt = @($routes | Where-Object { $_.InterfaceIndex -eq $ad.ifIndex } | Sort-Object RouteMetric | Select-Object -First 1)
+            if ($rt.Count -eq 0) { continue }   # no default route = not carrying internet traffic
+            $ifm = @($ifaces | Where-Object { $_.InterfaceIndex -eq $ad.ifIndex } | Select-Object -First 1)
+            $score = [int]$rt[0].RouteMetric + $(if ($ifm.Count -gt 0) { [int]$ifm[0].InterfaceMetric } else { 0 })
+            $wireless = ([string]$ad.PhysicalMediaType -match '802\.11|Wireless')
+            $score = $score * 2 + $(if ($wireless) { 1 } else { 0 })   # wired wins ties
+            if ($score -lt $bestScore) { $bestScore = $score; $best = $ad }
+        }
+        if ($null -eq $best) { return $null }
+        $guid = ([string]$best.InterfaceGuid).Trim('{}').ToLowerInvariant()
+        foreach ($dev in $nicDevs) {
+            try {
+                $rel = Get-DeviceRegKeyRelative $dev.RegistryPath
+                if ($rel) {
+                    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rel, $false)
+                    if ($null -ne $k) {
+                        try {
+                            $id = [string]$k.GetValue('NetCfgInstanceId', '')
+                            if ($id -and $id.Trim('{}').ToLowerInvariant() -eq $guid) { return $dev }
+                        } finally { $k.Close() }
+                    }
+                }
+            } catch { }
+        }
+        foreach ($dev in $nicDevs) {   # fallback: match by description
+            if ($best.InterfaceDescription -and ([string]$dev.DisplayName) -like ('*' + $best.InterfaceDescription + '*')) { return $dev }
+        }
+    } catch { }
+    return $null
+}
+
+function Test-AutoOptWifiAdapter($dev) {
+    if ($dev.Category -ne 'Network') { return $false }
+    try {
+        if ($dev.PSObject.Properties.Name -contains 'RegistryPath' -and $dev.RegistryPath) {
+            $rel = Get-DeviceRegKeyRelative $dev.RegistryPath
+            if ($rel) {
+                $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rel, $false)
+                if ($null -ne $k) {
+                    try {
+                        $t = $k.GetValue('*IfType', $null)
+                        if ($null -ne $t -and [int]$t -eq 71) { return $true }   # IF_TYPE_IEEE80211
+                    } finally { $k.Close() }
+                }
+            }
+        }
+    } catch { }
+    return (([string]$dev.DisplayName) -match '(?i)wi-?fi|wireless|wlan|802\.11|centrino')
+}
+
+function Test-AutoOptIntegratedGpu($dev) {
+    if ($dev.Category -ne 'PCI' -or $dev.Role -ne 'GPU') { return $false }
+    $n = [string]$dev.DisplayName
+    if ($n -match '(?i)\bArc\b') { return $false }
+    if ($n -match '(?i)Intel.*(UHD|HD Graphics|Iris|Graphics)') { return $true }
+    if ($n -match '(?i)Radeon\(TM\) Graphics|Radeon Graphics|Radeon\s+\d{3}M\b|Vega\s+\d+\s+Graphics') { return $true }
+    return $false
+}
+
+# 'Display' (HDMI/DP audio), 'Spdif' (digital), 'BuiltIn' (onboard HD Audio)
+function Get-AutoOptAudioClass($dev) {
+    $n = [string]$dev.DisplayName
+    if ($n -match '(?i)HDMI|DisplayPort|Display Audio|NVIDIA High Definition Audio|AMD High Definition Audio|Intel\(R\) Display') { return 'Display' }
+    if ($n -match '(?i)S/?PDIF|Digital Audio|Optical') { return 'Spdif' }
+    return 'BuiltIn'
+}
+
+function Get-AutoOptRoleText($dev) {
+    if ($dev.Category -ne 'USB') { return '' }
+    return ((@(Get-AutoOptRoles $dev)) -join ', ')
+}
+
+function Test-AutoOptRole([string]$rolesText, [string]$role) {
+    return (-not [string]::IsNullOrWhiteSpace($rolesText)) -and ($rolesText -match ('(?i)\b' + [regex]::Escape($role) + '\b'))
+}
+
+function Test-AutoOptUsbExternalInput([string]$rolesText) {
+    return ((Test-AutoOptRole $rolesText 'Mouse') -or (Test-AutoOptRole $rolesText 'Gamepad') -or
+            (Test-AutoOptRole $rolesText 'Controller') -or (Test-AutoOptRole $rolesText 'Keyboard'))
+}
+
+function Get-AutoOptAffinityRole($dev) {
+    if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU')   { return 'Gpu' }
+    if ($dev.Category -eq 'Network')                         { return 'Nic' }
+    if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'Audio')  { return 'Audio' }
+    if ($dev.Category -eq 'USB') {
+        $r = Get-AutoOptRoleText $dev
+        if (Test-AutoOptRole $r 'Mouse')                                          { return 'InputMouse' }
+        if ((Test-AutoOptRole $r 'Gamepad') -or (Test-AutoOptRole $r 'Controller')) { return 'InputController' }
+        if (Test-AutoOptRole $r 'Keyboard')                                       { return 'Keyboard' }
+        if ((Test-AutoOptRole $r 'Audio') -or (Test-AutoOptRole $r 'Microphone') -or (Test-AutoOptRole $r 'Speaker')) { return 'Audio' }
+        return 'OtherUsb'
+    }
+    return 'Other'
+}
+
+function Get-AutoOptRolePriority([string]$role) {
+    switch ($role) {
+        'InputMouse'      { return 0 }
+        'InputController' { return 1 }
+        'Gpu'             { return 2 }
+        'Nic'             { return 3 }
+        'Keyboard'        { return 4 }
+        'Audio'           { return 5 }
+        'OtherUsb'        { return 6 }
+        default           { return 7 }
+    }
+}
+
+function Format-AutoOptRole([string]$role) {
+    switch ($role) {
+        'InputMouse'      { return 'Input mouse' }
+        'InputController' { return 'Input controller' }
+        'Keyboard'        { return 'Keyboard' }
+        'Gpu'             { return 'GPU' }
+        'Nic'             { return 'Network' }
+        'Audio'           { return 'Audio' }
+        'OtherUsb'        { return 'Other USB' }
+        default           { return 'Other' }
+    }
+}
+
+# One unit = one physical core (all its SMT logical processors)
+function Get-AutoOptCpuUnits([int]$LogicalCount) {
+    $units = [System.Collections.Generic.List[object]]::new()
+    $topo = @()
+    if ($null -ne $script:PhysicalCoreTopology) { $topo = @($script:PhysicalCoreTopology) }
+    if ($topo.Count -eq 0) {
+        for ($i = 0; $i -lt $LogicalCount; $i++) { $topo += [PSCustomObject]@{ Id = $i; LogicalProcessors = @($i) } }
+    }
+    foreach ($core in ($topo | Sort-Object { [int]$_.Id })) {
+        $lps = @($core.LogicalProcessors | Where-Object { [int]$_ -ge 0 -and [int]$_ -lt $LogicalCount } | ForEach-Object { [int]$_ } | Sort-Object)
+        if ($lps.Count -eq 0) { continue }
+        $rating = 0
+        if ($script:cppcEnabled) {
+            foreach ($lp in $lps) {
+                if ($script:cppcRatings.ContainsKey([int]$lp)) { $rating = [Math]::Max($rating, [int]$script:cppcRatings[[int]$lp]) }
+            }
+        }
+        [void]$units.Add([PSCustomObject]@{
+            Id        = [int]$core.Id
+            PrimaryLp = [int]$lps[0]
+            Lps       = $lps
+            IsECore   = (-not (Is-PCore ([int]$lps[0])))
+            Rating    = [int]$rating
+            HasCore0  = ($lps -contains 0)
+            HasSmt    = ($lps.Count -gt 1)
+        })
+    }
+    return $units.ToArray()
+}
+
+function Get-AutoOptDistinctUnits($Units) {
+    $seen = @{}
+    $out = [System.Collections.ArrayList]::new()
+    foreach ($u in @($Units)) {
+        if ($null -eq $u) { continue }
+        if (-not $seen.ContainsKey([int]$u.Id)) { $seen[[int]$u.Id] = $true; [void]$out.Add($u) }
+    }
+    return $out.ToArray()
+}
+
+function Set-DeviceMsiSupportedOnly($registryPath) {
+    $rel = Get-DeviceRegKeyRelative $registryPath 'Device Parameters\Interrupt Management\MessageSignaledInterruptProperties'
+    if (-not $rel) { return $false }
+    try {
+        $k = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($rel, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
+        if ($null -eq $k) { return $false }
+        try { $k.SetValue('MSISupported', 1, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() }
+        return $true
+    } catch { return $false }
+}
+
+# C# SortAutoCpuUnits: without CPPC = ascending LP; with CPPC = best rating first, reversed for "weakest first"
+function Sort-AutoOptCpuUnits($Units, [bool]$PreferStrongest) {
+    $list = @(Get-AutoOptDistinctUnits $Units)
+    if ($list.Count -eq 0) { return @() }
+    if (-not $script:cppcEnabled) { return @($list | Sort-Object { [int]$_.PrimaryLp }) }
+    $sorted = @($list | Sort-Object @{ Expression = { [int]$_.Rating }; Descending = $true }, @{ Expression = { [int]$_.PrimaryLp }; Descending = $false })
+    if (-not $PreferStrongest) { [array]::Reverse($sorted) }
+    return $sorted
+}
+
+function Format-AutoOptCpuUnits($Units) {
+    return ((@($Units) | ForEach-Object {
+        $t = if ($_.IsECore) { 'E' } else { 'P' }
+        $smt = if ($_.HasSmt) { '/smt=[' + ($_.Lps -join '+') + ']' } else { '' }
+        if ($script:cppcEnabled) { '{0}:{1}:R{2}{3}' -f $_.PrimaryLp, $t, $_.Rating, $smt } else { '{0}:{1}{2}' -f $_.PrimaryLp, $t, $smt }
+    }) -join ',')
+}
+
+# 2-core (or fewer) CPUs: there is nothing to spread, so split by latency sensitivity.
+#   non-system core  -> mouse / controller / keyboard
+#   core with LP0    -> GPU, network, audio, other USB (system work lives here anyway)
+function Invoke-AutoOptAllocateTwoCore {
+    param($Slots, $Units, [scriptblock]$Log)
+    $units = @($Units | Sort-Object { [int]$_.PrimaryLp })
+    $sys = @($units | Where-Object { $_.HasCore0 } | Select-Object -First 1)
+    if ($sys.Count -eq 0) { $sys = @($units[0]) }
+    $other = @($units | Where-Object { [int]$_.Id -ne [int]$sys[0].Id } | Select-Object -First 1)
+    $inputUnit = if ($other.Count -gt 0) { $other[0] } else { $sys[0] }
+    $consumed = [System.Collections.Generic.List[int]]::new()
+    $reserved = [System.Collections.Generic.List[int]]::new()
+    $share = [System.Collections.Generic.List[int]]::new()
+    foreach ($slot in @($Slots)) {
+        $isInput = ($slot.Role -eq 'InputMouse' -or $slot.Role -eq 'InputController' -or $slot.Role -eq 'Keyboard')
+        $u = if ($isInput) { $inputUnit } else { $sys[0] }
+        [void]$slot.Lps.Add([int]$u.PrimaryLp)
+        $slot.Reason = if ($isInput) { "2-core mode: input core $($u.PrimaryLp)" } else { "2-core mode: system core $($u.PrimaryLp)" }
+        if (-not $consumed.Contains([int]$u.PrimaryLp)) {
+            [void]$consumed.Add([int]$u.PrimaryLp)
+            foreach ($lp in $u.Lps) { if ([int]$lp -ne [int]$u.PrimaryLp) { [void]$reserved.Add([int]$lp) } }
+        } else { [void]$share.Add([int]$u.PrimaryLp) }
+        if ($null -ne $Log) { & $Log ("[Plan] {0,-16} -> LPs=[{1}] {2}" -f (Format-AutoOptRole $slot.Role), ($slot.Lps -join ','), $slot.Reason) }
+    }
+    return [PSCustomObject]@{ ConsumedCores = @($consumed); ReservedLps = @($reserved); InputShareCores = @($share) }
+}
+
+function Invoke-AutoOptAllocate {
+    param($Slots, $PreferredUnits, $BackgroundUnits, [scriptblock]$Log)
+
+    $consumedUnitIds = @{}
+    $consumedCores   = [System.Collections.Generic.List[int]]::new()
+    $reservedLps     = [System.Collections.Generic.List[int]]::new()
+    $inputShare      = [System.Collections.Generic.List[int]]::new()
+    $inputUnits      = [System.Collections.Generic.List[object]]::new()
+    $usedLps         = @{}
+
+    function Take-Unit($list, [bool]$avoidCore0) {
+        foreach ($u in @($list)) {
+            if ($consumedUnitIds.ContainsKey([int]$u.Id)) { continue }
+            if ($avoidCore0 -and $u.HasCore0) { continue }
+            return $u
+        }
+        return $null
+    }
+
+    foreach ($slot in @($Slots)) {
+        $role   = [string]$slot.Role
+        $need   = [int]$slot.Need
+        $isInput = ($role -eq 'InputMouse' -or $role -eq 'InputController')
+        $backgroundFirst = ($role -eq 'Keyboard' -or $role -eq 'Audio' -or $role -eq 'OtherUsb' -or $role -eq 'Other')
+        $reasons = [System.Collections.Generic.List[string]]::new()
+
+        for ($n = 0; $n -lt $need; $n++) {
+            $u = $null
+            $src = ''
+            if ($backgroundFirst) {
+                $u = Take-Unit $BackgroundUnits $true;  $src = 'background core'
+                if ($null -eq $u) { $u = Take-Unit $PreferredUnits $true; $src = 'spare preferred core' }
+            } else {
+                $u = Take-Unit $PreferredUnits $true;   $src = 'preferred core'
+                if ($null -eq $u -and -not $isInput) { $u = Take-Unit $BackgroundUnits $true; $src = 'background core' }
+            }
+
+            if ($null -eq $u -and ($isInput -or $role -eq 'Keyboard') -and $inputUnits.Count -gt 0) {
+                # input devices share an already-used input core (prefer the SMT sibling) before touching core 0
+                foreach ($iu in $inputUnits) {
+                    $sib = @($iu.Lps | Where-Object { [int]$_ -ne [int]$iu.PrimaryLp -and -not $usedLps.ContainsKey([int]$_) }) | Select-Object -First 1
+                    $lp = if ($null -ne $sib) { [int]$sib } else { [int]$iu.PrimaryLp }
+                    if (-not $slot.Lps.Contains($lp)) {
+                        [void]$slot.Lps.Add($lp)
+                        $usedLps[$lp] = $true
+                        [void]$inputShare.Add($lp)
+                        [void]$reasons.Add("shares input core $($iu.PrimaryLp)")
+                        break
+                    }
+                }
+                continue
+            }
+            if ($null -eq $u) { $u = Take-Unit $PreferredUnits $false; $src = 'preferred core (core 0, last resort)' }
+            if ($null -eq $u) { break }
+
+            $consumedUnitIds[[int]$u.Id] = $true
+            [void]$slot.Lps.Add([int]$u.PrimaryLp)
+            $usedLps[[int]$u.PrimaryLp] = $true
+            [void]$consumedCores.Add([int]$u.PrimaryLp)
+            foreach ($lp in $u.Lps) { if ([int]$lp -ne [int]$u.PrimaryLp) { [void]$reservedLps.Add([int]$lp) } }
+            if ($isInput) { [void]$inputUnits.Add($u) }
+            $rating = if ($script:cppcEnabled) { " R$($u.Rating)" } else { '' }
+            [void]$reasons.Add("$src $($u.PrimaryLp)$rating")
+        }
+        $slot.Reason = ($reasons -join '; ')
+        if ($null -ne $Log) { & $Log ("[Plan] {0,-16} -> LPs=[{1}] {2}" -f (Format-AutoOptRole $role), ($slot.Lps -join ','), $slot.Reason) }
+    }
+
+    return [PSCustomObject]@{
+        ConsumedCores   = @($consumedCores)
+        ReservedLps     = @($reservedLps)
+        InputShareCores = @($inputShare)
+    }
+}
+
+function Set-AutoOptNdisAffinity($dev, [int]$core, [string]$mode, [scriptblock]$Log) {
+    try {
+        if ($mode -eq 'RSS' -or $mode -eq 'BOTH') {
+            $p = $dev.RegistryPath
+            Set-ItemProperty -Path $p -Name '*RssBaseProcNumber' -Value "$core" -Type String -ErrorAction Stop
+            Set-ItemProperty -Path $p -Name '*NumRssQueues'      -Value '1'     -Type String -ErrorAction Stop
+            Set-ItemProperty -Path $p -Name '*RssBaseProcGroup'  -Value '0'     -Type String -ErrorAction Stop
+            Set-ItemProperty -Path $p -Name '*NumaNodeId'        -Value '0'     -Type String -ErrorAction Stop
+            Set-ItemProperty -Path $p -Name '*MaxRssProcessors'  -Value '1'     -Type String -ErrorAction Stop
+            Set-ItemProperty -Path $p -Name '*RSSMaxProcGroup'   -Value '0'     -Type String -ErrorAction Stop
+            Set-ItemProperty -Path $p -Name '*RssMaxProcNumber'  -Value "$core" -Type String -ErrorAction Stop
+        }
+        if ($mode -eq 'IRQ' -or $mode -eq 'BOTH') {
+            $irqPath = if ($dev.PSObject.Properties.Name -contains 'ConfigPath' -and $dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
+            $mask = '{0:X16}' -f ([uint64]([int64]1 -shl $core))
+            Set-DeviceAffinity $irqPath ('0x' + $mask) | Out-Null
+            Set-DevicePolicy $irqPath 4 | Out-Null
+        }
+        return $true
+    } catch {
+        if ($null -ne $Log) { & $Log "[NIC] NDIS affinity failed: $_" }
+        return $false
+    }
+}
+
+function Invoke-AutoOptimizationCS {
+    param(
+        [object[]]$DeviceList,
+        [int]$LogicalCount,
+        [int[]]$PCoreIndices,
+        [int[]]$ECoreIndices,
+        [int[]]$TargetCcdLps,
+        [string]$NdisMode,
+        [bool]$ApplyNicMsi,
+        [bool]$OptimizeUsbImod,
+        [scriptblock]$Log
+    )
+
+    $say = { param($m) if ($null -ne $Log) { & $Log $m } }
+    $report = [System.Collections.Generic.List[object]]::new()
+    $addRep = { param($kind, $dev, $text)
+        $name = if ($null -ne $dev) { [string]$dev.DisplayName } else { '' }
+        [void]$report.Add([PSCustomObject]@{ Kind = $kind; Device = $name; Text = $text }) }
+
+    # ---- CPU units / lists (C#: preferred / background units) ----------
+    $allUnits = @(Get-AutoOptCpuUnits $LogicalCount)
+    $targetSet = @{}; foreach ($lp in @($TargetCcdLps)) { $targetSet[[int]$lp] = $true }
+    $pSet = @{}; foreach ($lp in @($PCoreIndices)) { $pSet[[int]$lp] = $true }
+    $eSet = @{}; foreach ($lp in @($ECoreIndices)) { $eSet[[int]$lp] = $true }
+    $inTarget = { param($u) ($targetSet.Count -eq 0) -or $targetSet.ContainsKey([int]$u.PrimaryLp) }
+
+    $primaryPUnits = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { -not $_.IsECore -and $pSet.ContainsKey([int]$_.PrimaryLp) -and (& $inTarget $_) }) $true)
+    $primaryEUnits = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { $_.IsECore -and $eSet.ContainsKey([int]$_.PrimaryLp) -and (& $inTarget $_) }) $false)
+    if (@($primaryPUnits).Count -eq 0) { $primaryPUnits = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { -not $_.IsECore }) $true) }
+    if (@($primaryEUnits).Count -eq 0) { $primaryEUnits = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { $_.IsECore }) $false) }
+
+    $usingP = (@($primaryPUnits).Count -gt 0)
+    $preferredUnits = if ($usingP) { @($primaryPUnits) } else { @($primaryEUnits) }
+    if ($preferredUnits.Count -eq 0 -and @($allUnits).Count -gt 2) { throw 'no performance cores available for the affinity plan' }
+    $preferredIds = @{}; foreach ($u in $preferredUnits) { $preferredIds[[int]$u.Id] = $true }
+
+    $nonTargetBg = @()
+    if ($targetSet.Count -gt 0) {
+        $nonTargetBg = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { -not $targetSet.ContainsKey([int]$_.PrimaryLp) -and -not $_.HasCore0 }) $false)
+    }
+    $eBg       = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { $_.IsECore -and -not $_.HasCore0 }) $false)
+    $spareBg   = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { -not $preferredIds.ContainsKey([int]$_.Id) -and -not $_.HasCore0 }) $false)
+    $fallbackBg = @(Sort-AutoOptCpuUnits @($allUnits | Where-Object { -not $_.HasCore0 }) $false)
+    $backgroundUnits = @(Get-AutoOptDistinctUnits (@($nonTargetBg) + @($eBg) + @($spareBg) + @($fallbackBg)))
+
+    & $say ("[Plan] using={0} preferred=[{1}]" -f $(if ($usingP) { 'P' } else { 'E' }), (Format-AutoOptCpuUnits $preferredUnits))
+    & $say ("[Plan] background=[{0}]" -f (Format-AutoOptCpuUnits $backgroundUnits))
+
+    # ---- classification (C#: wifi / iGPU / display audio / built-in skip) ----
+    $skipAuto = @{}          # device -> reason (MSI/power still applied, affinity cleared)
+    $msiOnly  = @{}          # device -> reason (MSI only, affinity untouched or cleared)
+    $wifi     = @{}
+    $igpu     = @{}
+    $storage  = @()
+    $eligible = [System.Collections.Generic.List[object]]::new()
+
+    $preservedReason = @{}
+    $activeNic = Get-AutoOptActiveNetworkAdapter $DeviceList
+    if ($null -ne $activeNic) {
+        $kindText = if (Test-AutoOptWifiAdapter $activeNic) { 'Wi-Fi' } else { 'Ethernet' }
+        & $say ("[Plan] active network adapter: {0} ({1})" -f $activeNic.DisplayName, $kindText)
+    } else {
+        & $say '[Plan] active network adapter: not determined (Wi-Fi adapters are preserved)'
+    }
+
+    foreach ($dev in $DeviceList) {
+        if ($dev.Category -eq 'SSD' -or $dev.Category -eq 'HDD') { $storage += $dev; continue }
+        if ($dev.Category -eq 'Network') {
+            if ($null -ne $activeNic) {
+                if (-not [object]::ReferenceEquals($dev, $activeNic)) {
+                    $wifi[$dev] = $true
+                    $preservedReason[$dev] = "inactive network adapter (active: $($activeNic.DisplayName)): no changes"
+                    continue
+                }
+            } elseif (Test-AutoOptWifiAdapter $dev) {
+                $wifi[$dev] = $true
+                $preservedReason[$dev] = 'Wi-Fi adapter: no changes'
+                continue
+            }
+        }
+        if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU' -and (Test-AutoOptIntegratedGpu $dev)) { $igpu[$dev] = $true; continue }
+        if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'Audio') {
+            $ac = Get-AutoOptAudioClass $dev
+            if ($ac -eq 'Display') { $msiOnly[$dev] = 'display/HDMI audio: MSI enabled; CPU affinity, priority and limit preserved'; continue }
+            if ($ac -eq 'Spdif')   { $skipAuto[$dev] = 'digital S/PDIF audio: excluded from CPU assignment'; continue }
+            $skipAuto[$dev] = 'built-in audio: affinity skipped; MSI/power still applied'; continue
+        }
+        if ($dev.Category -eq 'USB') {
+            $rt = Get-AutoOptRoleText $dev
+            if ([string]::IsNullOrWhiteSpace($rt)) { $skipAuto[$dev] = 'USB controller has no detected HID roles: affinity skipped'; continue }
+            if (-not (Test-AutoOptUsbExternalInput $rt)) { $skipAuto[$dev] = "built-in USB (roles: $rt): affinity skipped; MSI/power still applied"; continue }
+        }
+        [void]$eligible.Add($dev)
+    }
+
+    # ---- apply pass 1: everything that does not need a CPU core ----------
+    foreach ($dev in $DeviceList) {
+        $msiPath = if ($dev.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
+
+        if ($wifi.ContainsKey($dev)) { & $addRep 'PRESERVED' $dev $preservedReason[$dev]; continue }
+
+        if ($igpu.ContainsKey($dev)) {
+            Set-DeviceMSI $msiPath 1 '' | Out-Null
+            Set-DevicePriority $msiPath 0 | Out-Null
+            Clear-DeviceAffinity $dev.RegistryPath | Out-Null
+            & $addRep 'SKIPPED' $dev 'integrated GPU: affinity cleared to Windows default, MSI only'
+            continue
+        }
+
+        if ($msiOnly.ContainsKey($dev)) {
+            Set-DeviceMsiSupportedOnly $msiPath | Out-Null   # limit / priority / policy / affinity preserved
+            & $addRep 'MSI-ONLY' $dev $msiOnly[$dev]
+            continue
+        }
+
+        if ($dev.Category -eq 'SSD' -or $dev.Category -eq 'HDD') {
+            Remove-DeviceInterruptPolicyValues $dev.RegistryPath | Out-Null
+            Set-DeviceMSI $msiPath 1 '' | Out-Null
+            Set-DevicePriority $msiPath 3 | Out-Null
+            & $addRep 'CONFIGURED' $dev 'storage: MSI=Enabled priority=High limit=unlimited affinity=WindowsDefault'
+            continue
+        }
+
+        if ($dev.Category -eq 'Network') { continue }   # handled in pass 2 (MSI for NICs is opt-in)
+
+        if ($skipAuto.ContainsKey($dev)) {
+            Set-DeviceMSI $msiPath 1 '' | Out-Null
+            Set-DevicePriority $msiPath 0 | Out-Null
+            Clear-DeviceAffinity $dev.RegistryPath | Out-Null
+            & $addRep 'SKIPPED' $dev $skipAuto[$dev]
+        }
+    }
+
+    # ---- plan CPU slots --------------------------------------------------
+    $slots = @($eligible | ForEach-Object -Begin { $i = 0 } -Process {
+        $role = Get-AutoOptAffinityRole $_
+        [PSCustomObject]@{
+            Device = $_; Role = $role
+            Need   = $(if ($_.Category -eq 'PCI' -and $_.Role -eq 'GPU') { 2 } else { 1 })
+            Index  = $i
+            Lps    = [System.Collections.Generic.List[int]]::new()
+            Reason = ''
+        }
+        $i++
+    } | Sort-Object { Get-AutoOptRolePriority $_.Role }, { [int]$_.Index })
+
+    & $say ("[Plan] slots: [{0}]" -f (($slots | ForEach-Object { "$($_.Role):$($_.Device.DisplayName)" }) -join ' | '))
+    if (@($allUnits).Count -le 2) {
+        & $say '[Plan] 2-core CPU detected: using simple input-core / system-core split'
+        $alloc = Invoke-AutoOptAllocateTwoCore -Slots $slots -Units $allUnits -Log $Log
+    } else {
+        $alloc = Invoke-AutoOptAllocate -Slots $slots -PreferredUnits $preferredUnits -BackgroundUnits $backgroundUnits -Log $Log
+    }
+
+    # ---- apply pass 2: affinity + MSI + priority + policy ----------------
+    $assignedMap = @{}
+    $powerSavingTargets = [System.Collections.Generic.List[object]]::new()
+    foreach ($slot in $slots) {
+        $dev = $slot.Device
+        $lps = @($slot.Lps)
+        $msiPath = if ($dev.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
+
+        if ($dev.Category -eq 'Network') {
+            if ($ApplyNicMsi) {
+                Set-DeviceMSI $msiPath 1 '' | Out-Null
+                Set-DevicePriority $msiPath 3 | Out-Null
+            }
+        } else {
+            Set-DeviceMSI $msiPath 1 '' | Out-Null
+            Set-DevicePriority $msiPath 3 | Out-Null
+        }
+
+        if ($lps.Count -eq 0) {
+            if ($dev.Category -ne 'Network') { Clear-DeviceAffinity $dev.RegistryPath | Out-Null }
+            & $addRep 'SKIPPED' $dev 'no safe CPU core'
+            $assignedMap[$dev] = @()
+            if (Test-DevicePowerSavingSupported $dev) { [void]$powerSavingTargets.Add($dev) }
+            continue
+        }
+
+        [uint64]$maskInt = 0
+        foreach ($c in $lps) { $maskInt = $maskInt -bor ([uint64]1 -shl [int]$c) }
+        $hex = '0x{0:X16}' -f $maskInt
+
+        if ($dev.Category -eq 'Network') {
+            if ($dev.Role -eq 'NDIS') {
+                [void](Set-AutoOptNdisAffinity $dev ([int]$lps[0]) $NdisMode $Log)
+            } else {
+                $tp = Get-NetworkAdapterAffinityRegistryPath $dev
+                Set-DeviceAffinity $tp ('0x{0:X16}' -f ([uint64]([int64]1 -shl [int]$lps[0]))) | Out-Null
+                Set-DevicePolicy $tp 4 | Out-Null
+            }
+        } else {
+            Set-DeviceAffinity $dev.RegistryPath $hex | Out-Null   # also writes DevicePolicy=4 (SpecCPU)
+        }
+
+        $assignedMap[$dev] = $lps
+        & $addRep 'APPLIED' $dev ("role=`"{0}`" cpu=[{1}] mask={2} msi=Enabled priority=High policy=SpecCPU reason=`"{3}`"" -f (Format-AutoOptRole $slot.Role), ($lps -join ','), $hex, $slot.Reason)
+        if (Test-DevicePowerSavingSupported $dev) { [void]$powerSavingTargets.Add($dev) }
+    }
+
+    # ---- power saving: disabled for every non-Wi-Fi USB controller / NIC ----
+    $usbPowerChanged = $false
+    foreach ($dev in @($powerSavingTargets) + @($DeviceList | Where-Object { $_.Category -eq 'USB' -and $skipAuto.ContainsKey($_) })) {
+        if ($wifi.ContainsKey($dev)) { continue }
+        $ok = Set-DevicePowerSaving $dev $false
+        if ($dev.Category -eq 'USB' -and $ok) { $usbPowerChanged = $true }
+        & $addRep 'POWER' $dev $(if ($ok) { 'Power Saving=Disabled' } else { 'Power Saving: could not write registry' })
+    }
+    if ($usbPowerChanged) {
+        $pp = Set-UsbSelectiveSuspendPowerPlan $false
+        & $addRep 'POWER' $null $(if ($pp) { 'USB selective suspend (active power plan) = Disabled' } else { 'USB selective suspend (power plan): powercfg failed' })
+    }
+
+    # ---- raw mouse throttle (Windows 11 22H2+) ---------------------------
+    $mouseThrottle = 'unsupported'
+    if (Test-RawMouseThrottleSupported) {
+        $ms = ConvertTo-RawMouseThrottleDurationMs '50Hz'
+        $mouseThrottle = if (Set-RawMouseThrottle $true $ms) { "custom ${ms} ms (50Hz, background throttling)" } else { 'write failed' }
+    }
+    & $addRep 'MOUSE' $null "Mouse Throttle: $mouseThrottle"
+
+    # ---- USB IMOD role profile (Mouse=0x0, Keyboard=0xC8, Audio=0xFA0 ...) ----
+    $imodApplied = 0
+    if ($OptimizeUsbImod) {
+        foreach ($dev in @($DeviceList | Where-Object { $_.Category -eq 'USB' })) {
+            try {
+                $ctrls = $deviceControls[$dev]
+                if ($null -eq $ctrls -or $null -eq $ctrls.NewIMOD) { continue }
+                $rolesText = Get-AutoOptRoleText $dev
+                $profile = Get-AutoOptUsbImodRoleProfile $rolesText
+                if ($profile.Count -eq 0) { continue }
+
+                $instanceId = Split-Path -Leaf $dev.RegistryPath
+                $controller = $null
+                foreach ($c in (Get-CachedUSBControllers | Where-Object { $_.ConfigManagerErrorCode -ne 22 })) {
+                    $cid = $c.DeviceID -replace '\\\\', '\\'
+                    if ($cid -match [regex]::Escape($instanceId)) { $controller = $c; break }
+                }
+                if ($null -eq $controller) { & $addRep 'IMOD' $dev 'skipped: controller not found'; continue }
+
+                $map = Get-USBIMODInterrupterDeviceMapFromCtrls $ctrls
+                $rawBase = Read-ControllerIMOD $controller $globalDeviceAddressMap $map 0
+                if ($null -eq $rawBase -or @($rawBase).Count -eq 0) { & $addRep 'IMOD' $dev 'skipped: could not read interrupters (RWEverything)'; continue }
+                $base = @($rawBase | ForEach-Object { [uint16]$_ })
+
+                $vec = Convert-USBIMODDevicesToVector $profile $map $base.Count ([uint16[]]$base) $script:UsbImodDefaultInterval
+                if (Write-ControllerIMOD $controller $globalDeviceAddressMap ([uint16[]]$vec)) {
+                    $imodApplied++
+                    Set-USBIMODControlsFromValues -ctrls $ctrls -imodValues @($vec)
+                    & $addRep 'IMOD' $dev ('role-profile {0} (roles: {1})' -f (Format-USBIMODDevicesText $profile), $rolesText)
+                } else {
+                    & $addRep 'IMOD' $dev 'write failed'
+                }
+            } catch {
+                & $addRep 'IMOD' $dev ('skipped: ' + $_.Exception.Message)
+            }
+        }
+    } else {
+        & $addRep 'IMOD' $null 'skipped: declined by user'
+    }
+
+    # ---- console summary --------------------------------------------------
+    Write-Host ''
+    Write-Host '  AUTO RESULT' -ForegroundColor White
+    Write-Host ('  ' + ('-' * 64)) -ForegroundColor DarkGray
+    foreach ($r in $report) {
+        $color = switch ($r.Kind) { 'APPLIED' { 'Green' } 'CONFIGURED' { 'Green' } 'POWER' { 'Cyan' } 'MOUSE' { 'Cyan' } 'IMOD' { 'Cyan' } 'SKIPPED' { 'Yellow' } default { 'DarkGray' } }
+        $who = if ($r.Device) { " $($r.Device):" } else { '' }
+        Write-Host ("  [{0,-10}]{1} {2}" -f $r.Kind, $who, $r.Text) -ForegroundColor $color
+    }
+    Write-Host ('  reservedSpacingLPs=[{0}] inputShareLPs=[{1}]' -f (@($alloc.ReservedLps | Sort-Object -Unique) -join ','), (@($alloc.InputShareCores | Sort-Object -Unique) -join ',')) -ForegroundColor DarkGray
+
+    return @{
+        AssignedMap = $assignedMap
+        Slots       = $slots
+        Report      = $report
+        Alloc       = $alloc
+        Wifi        = $wifi
+    }
+}
+
 function Get-AutoOptRoles($device) {
 
     function Normalize-RawRoles($rawRoles) {
@@ -16272,7 +17664,7 @@ function Get-AutoOptRoles($device) {
                 elseif ($lt -match 'speaker|speakers')               { $tok = 'Audio' }
                 elseif ($lt -match '^audio$')                        { $tok = 'Audio' }
                 elseif ($lt -match 'keyboard|kbd')                   { $tok = 'Keyboard' }
-                elseif ($lt -match 'mouse|ms')                       { $tok = 'Mouse' }
+                elseif ($lt -match 'mouse|^ms$')                       { $tok = 'Mouse' }
                 else                                                 { $tok = $t }
                 if (-not ($norm -contains $tok)) { $norm += $tok }
             }
@@ -16327,7 +17719,7 @@ function Get-SmtSets($logicalCount, $pCores) {
 }
 
 function CoreMaskFromIndex($coreIndex) {
-    $maskInt = [uint64](1 -shl $coreIndex)
+    $maskInt = [uint64]([int64]1 -shl $coreIndex)
     return ("{0:X16}" -f $maskInt)
 }
 
@@ -16694,6 +18086,18 @@ $btnAutoOpt.Add_Click({
             $applyNdisMsi = $true
         }
 
+        $optimizeUsbImod = $false
+        $hasUsbImodTarget = (@($deviceList | Where-Object { $_.Category -eq 'USB' }).Count -gt 0)
+        if ($hasUsbImodTarget) {
+            $usbImodResult = Show-DarkMessageBox `
+                -Message "Do you want to optimize USB IMOD (Mouse=0x0, Keyboard=0xC8, Audio=0xFA0) for eligible XHCI controllers?`n`nRequires RWEverything." `
+                -Title   "Auto-Optimization" `
+                -Buttons YesNoCancel `
+                -Icon    Question
+            if ($usbImodResult -eq [System.Windows.Forms.DialogResult]::Cancel) { return }
+            if ($usbImodResult -eq [System.Windows.Forms.DialogResult]::Yes) { $optimizeUsbImod = $true }
+        }
+
 
         function AutoLog {
             param(
@@ -16722,6 +18126,7 @@ $btnAutoOpt.Add_Click({
             if (-not ($pCoreIndices -contains $i)) { $eCoreIndices += $i }
         }
 
+        $eCoreIndicesAll = @($eCoreIndices)
         $targetCores = @(0..($logicalCount - 1))
         $ccdSelection = Resolve-CCDSelectionForDevices
         if ($script:IsDualCCDCpu) {
@@ -16797,1074 +18202,32 @@ $btnAutoOpt.Add_Click({
         	$reservedCpuSetsResult = Set-ReservedCpuSetsFromCoreList -Cores $reservedCpuSetsPlan.ReservedCores -LogicalCount $logicalCount -Reason $reservedCpuSetsPlan.Reason
         }
 
+        $gpus = @($deviceList | Where-Object { $_.Category -eq 'PCI' -and $_.Role -eq 'GPU' })
+        $nics = @($deviceList | Where-Object { $_.Category -eq 'Network' })
+        $usbs = @($deviceList | Where-Object { $_.Category -eq 'USB' })
         $usedCores = @{}
         $usedSmtSets = @{}
-        $assignedMap = @{}
-        $gpuPreReserved = @{}
         $occupiedCores = @()
         $weakOccupiedCores = @()
-        $gpus = $deviceList | Where-Object { $_.Category -eq 'PCI' -and $_.Role -eq 'GPU' }
-        $nics = $deviceList | Where-Object { $_.Category -eq 'Network' }
-        $usbs = $deviceList | Where-Object { $_.Category -eq 'USB' }
-        $usbs = $usbs | Sort-Object {
-            $r = Get-AutoOptRoles $_
-            if ($r -contains 'Controller') { 0 }
-            elseif ($r -contains 'Mouse') { 1 }
-            elseif (($r.Count -eq 1 -and $r -contains 'Keyboard') -or ($r -contains 'Keyboard')) { 2 }
-            else { 3 }
+        $csTarget = if ($script:IsDualCCDCpu) { @($targetCores) } else { @() }
+
+        $csResult = Invoke-AutoOptimizationCS -DeviceList @($deviceList) -LogicalCount $logicalCount `
+            -PCoreIndices @($pCoreIndices) -ECoreIndices @($eCoreIndices) -TargetCcdLps $csTarget `
+            -NdisMode $script:autoNdisAffinityMode -ApplyNicMsi $applyNdisMsi -OptimizeUsbImod $optimizeUsbImod `
+            -Log { param($m) AutoLog $m 'DarkGray' }
+        $assignedMap = $csResult.AssignedMap
+
+        foreach ($kv in $assignedMap.GetEnumerator()) {
+            $d = $kv.Key; $cs = @($kv.Value)
+            if ($cs.Count -eq 0) { continue }
+            foreach ($c in $cs) { $usedCores[[int]$c] = $true }
+            if ($d.Category -eq 'PCI' -and $d.Role -eq 'GPU') { $occupiedCores += $cs }
+            elseif ($d.Category -eq 'USB') {
+                $rr = @(Get-AutoOptRoles $d)
+                if ($rr -contains 'Mouse' -or $rr -contains 'Controller') { $occupiedCores += $cs } else { $weakOccupiedCores += $cs }
+            }
+            else { $weakOccupiedCores += $cs }
         }
-        $ssds = $deviceList | Where-Object { $_.Category -eq 'SSD' -or $_.Category -eq 'HDD' }
-        $audioPCI = $deviceList | Where-Object { $_.Category -eq 'PCI' -and $_.Role -eq 'Audio' }
-        $usbSingleAudio = $usbs | Where-Object {
-            $norm = Get-AutoOptRoles $_
-            ($norm.Count -eq 1) -and ($norm -contains 'Audio')
-        }
-        $hasAudioDevices = ($audioPCI.Count -gt 0) -or ($usbSingleAudio.Count -gt 0)
-
-        $specialGpuCores = @(8, 10)
-        $smtSetsAllForGpuOverride = if ($htEnabled) { Get-SmtSets -logicalCount $logicalCount -pCores $pCoreIndicesAll } else { @() }
-        $forceGpuLogical8And10 = Test-GpuLogical8And10Override -LogicalCount $logicalCount -PhysicalCount $physicalCount -HtEnabled $htEnabled -AllPCores $pCoreIndicesAll -AllSmtSets $smtSetsAllForGpuOverride -GpuCount @($gpus).Count
-        if ($forceGpuLogical8And10) {
-            AutoLog "[AutoOpt][GPU] Hard override active: GPU uses logical cores 8,10 (HT enabled, >=6 physical cores, adjacency validated, independent of CPPC/CCD device partition)." 'DarkGray'
-        }
-
-        if ($script:IsDualCCDCpu -and $hasAudioDevices) {
-        }
-
-        function Find-FreePCoreLocal([ref]$usedCoresRef, [ref]$usedSmtRef, $pCoreIndicesParam, $smtSetsParam, [bool]$preferBestCPPC = $false) {
-            if ($script:cppcEnabled -and $smtSetsParam) {
-                $candidates = @()
-                foreach ($s in $smtSetsParam) {
-                    if (-not $usedSmtRef.Value.ContainsKey($s.Id)) {
-                        foreach ($c in $s.Cores) {
-                            if (-not $usedCoresRef.Value.ContainsKey($c)) {
-                                $rating = if ($script:cppcRatings.ContainsKey([int]$c)) { $script:cppcRatings[[int]$c] } else { [int]::MaxValue }
-                                $candidates += @{ Core = $c; SmtId = $s.Id; Rating = $rating }
-                                break
-                            }
-                        }
-                    }
-                }
-                if ($candidates.Count -gt 0) {
-                    if ($preferBestCPPC) {
-                        $best = $candidates | Sort-Object { $_.Rating } -Descending | Select-Object -First 1
-                    } else {
-                        $best = $candidates | Sort-Object { $_.Rating } | Select-Object -First 1
-                    }
-                    return @{ Core = $best.Core; SmtId = $best.SmtId }
-                }
-            } elseif ($smtSetsParam) {
-                foreach ($s in $smtSetsParam) {
-                    if (-not $usedSmtRef.Value.ContainsKey($s.Id)) {
-                        foreach ($c in $s.Cores) {
-                            if (-not $usedCoresRef.Value.ContainsKey($c)) {
-                                return @{ Core = $c; SmtId = $s.Id }
-                            }
-                        }
-                    }
-                }
-            }
-            $freeAll = $pCoreIndicesParam | Where-Object { -not $usedCoresRef.Value.ContainsKey($_) }
-            if ($freeAll.Count -gt 0) {
-                $core = if ($preferBestCPPC) { Get-BestCoreByCPPC $freeAll } else { Get-WeakestCoreByCPPC $freeAll }
-                $smtId = Get-SmtSetIdForCore -core $core -smtSets $smtSetsParam
-                return @{ Core = $core; SmtId = $smtId }
-            }
-            return $null
-        }
-
-        function Find-GPUCores($pCoreIndicesParam, $smtSetsParam, $htEnabledParam, [ref]$usedCoresRef, [ref]$usedSmtSetsRef) {
-            if ($forceGpuLogical8And10) {
-                return @{
-                    Cores     = @($specialGpuCores)
-                    SmtIds    = @($specialGpuCores | ForEach-Object { Get-SmtSetIdForCore -core $_ -smtSets $smtSetsAllForGpuOverride })
-                    Hardcoded = $true
-                }
-            }
-
-            $units = [System.Collections.ArrayList]::new()
-            if ($htEnabledParam -and $smtSetsParam -and @($smtSetsParam).Count -ge 2) {
-                foreach ($s in @($smtSetsParam | Sort-Object { [int]$_.Id })) {
-                    $rating = 0
-                    foreach ($c in @($s.Cores)) {
-                        $r = if ($script:cppcEnabled -and $script:cppcRatings.ContainsKey([int]$c)) { [int]$script:cppcRatings[[int]$c] } else { [int]$c }
-                        if ($r -gt $rating) { $rating = $r }
-                    }
-                    [void]$units.Add(@{
-                        Id          = [int]$s.Id
-                        Cores       = @($s.Cores | ForEach-Object { [int]$_ })
-                        PrimaryCore = [int]$s.Cores[0]
-                        Rating      = [int]$rating
-                    })
-                }
-            } else {
-                foreach ($c in @($pCoreIndicesParam | Sort-Object)) {
-                    $rating = if ($script:cppcEnabled -and $script:cppcRatings.ContainsKey([int]$c)) { [int]$script:cppcRatings[[int]$c] } else { [int]$c }
-                    [void]$units.Add(@{
-                        Id          = [int]$c
-                        Cores       = @([int]$c)
-                        PrimaryCore = [int]$c
-                        Rating      = [int]$rating
-                    })
-                }
-            }
-
-            $eligible = [System.Collections.ArrayList]::new()
-            foreach ($u in @($units | Sort-Object { [int]$_.Id })) {
-                if (@($u.Cores | Where-Object { [int]$_ -eq 0 }).Count -gt 0) { continue }
-                if ($usedSmtSetsRef.Value.ContainsKey([int]$u.Id)) { continue }
-
-                $blocked = $false
-                foreach ($c in @($u.Cores)) {
-                    if ($usedCoresRef.Value.ContainsKey([int]$c)) { $blocked = $true; break }
-                }
-                if (-not $blocked) { [void]$eligible.Add($u) }
-            }
-
-            $eligible = @($eligible | Sort-Object { [int]$_.Id })
-            $pairs = [System.Collections.ArrayList]::new()
-            for ($i = 0; $i -lt ($eligible.Count - 1); $i++) {
-                $u1 = $eligible[$i]
-                $u2 = $eligible[$i + 1]
-                if (([int]$u2.Id - [int]$u1.Id) -ne 1) { continue }
-
-                $sum = [int]$u1.Rating + [int]$u2.Rating
-                [void]$pairs.Add(@{ Unit1 = $u1; Unit2 = $u2; CombinedRating = [int]$sum })
-            }
-
-            if ($pairs.Count -eq 0) { return $null }
-
-            if ($script:cppcEnabled) {
-                $rankedPairs = @($pairs | Sort-Object { 0 - [int]$_.CombinedRating }, { 0 - [int]$_.Unit1.Rating }, { 0 - [int]$_.Unit2.Rating }, { [int]$_.Unit1.Id }, { [int]$_.Unit2.Id })
-            } else {
-                $rankedPairs = @($pairs | Sort-Object { 0 - [int]$_.Unit2.PrimaryCore }, { 0 - [int]$_.Unit1.PrimaryCore })
-            }
-
-            $selected = $rankedPairs[0]
-            return @{
-                Cores  = @([int]$selected.Unit1.PrimaryCore, [int]$selected.Unit2.PrimaryCore)
-                SmtIds = @([int]$selected.Unit1.Id, [int]$selected.Unit2.Id)
-            }
-        }
-
-        function Assign-GPUDevice($gpu, [ref]$usedCoresRef, [ref]$usedSmtSetsRef, $pCoreIndicesParam, $smtSetsParam, $htEnabledParam, [ref]$assignedMapRef, [ref]$occupiedCoresRef) {
-            AutoLog "[AutoOpt][GPU] Picking for GPU: $($gpu.DisplayName)" 'DarkGray'
-            $gpuResult = $null
-            if ($gpuPreReserved.ContainsKey($gpu)) {
-                $gpuResult = $gpuPreReserved[$gpu]
-            } else {
-                $gpuResult = Find-GPUCores -pCoreIndicesParam $pCoreIndicesParam -smtSetsParam $smtSetsParam -htEnabledParam $htEnabledParam -usedCoresRef $usedCoresRef -usedSmtSetsRef $usedSmtSetsRef
-            }
-            if ($gpuResult) {
-                $assigned = $gpuResult.Cores
-                if (-not $gpuPreReserved.ContainsKey($gpu)) {
-                    foreach ($i in 0..($assigned.Count - 1)) {
-                        $c = $assigned[$i]
-                        $sid = if ($gpuResult.SmtIds.Count -gt $i) { $gpuResult.SmtIds[$i] } else { Get-SmtSetIdForCore -core $c -smtSets $smtSetsParam }
-                        Reserve-Core $c $usedCoresRef $usedSmtSetsRef $sid
-                    }
-                }
-                $assignedMapRef.Value[$gpu] = $assigned
-                $maskInt = 0
-                foreach ($c in $assigned) { $maskInt = $maskInt -bor (1 -shl $c) }
-                $hexMask = "{0:X16}" -f ([uint64]$maskInt)
-                $formattedGpuPath = Format-RegistryPathForDisplay $gpu.RegistryPath
-                AutoLog "[AutoOpt][GPU] Setting GPU affinity: $formattedGpuPath -> cores [$($assigned -join ', ')] mask 0x$hexMask" 'DarkGray'
-                $res = Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask)
-                AutoLog "[AutoOpt][GPU] Set-DeviceAffinity returned: $res" 'DarkGray'
-                $occupiedCoresRef.Value += $assigned
-            } else {
-                $assigned = @()
-                $tries = 0
-                $gpuFallbackPCores = @($pCoreIndicesParam | Where-Object { [int]$_ -ne 0 })
-                while ($assigned.Count -lt 2 -and $tries -lt 200) {
-                    $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $gpuFallbackPCores -smtSetsParam $smtSetsParam -preferBestCPPC $true
-                    if ($f -ne $null) {
-                        if (-not ($assigned -contains $f.Core)) {
-                            $assigned += $f.Core
-                            Reserve-Core $f.Core $usedCoresRef $usedSmtSetsRef $f.SmtId
-                        }
-                    } else { break }
-                    $tries++
-                }
-                if ($assigned.Count -eq 0) {
-                    Write-Host "[AutoOpt][GPU] WARNING - couldn't assign GPU cores" -ForegroundColor Yellow
-                    $assignedMapRef.Value[$gpu] = @()
-                } else {
-                    $assignedMapRef.Value[$gpu] = $assigned
-                    $maskInt = 0
-                    foreach ($c in $assigned) { $maskInt = $maskInt -bor (1 -shl $c) }
-                    $hexMask = "{0:X16}" -f ([uint64]$maskInt)
-                    $formattedGpuPath = Format-RegistryPathForDisplay $gpu.RegistryPath
-                    AutoLog "[AutoOpt][GPU] Setting GPU affinity (fallback): $formattedGpuPath -> cores [$($assigned -join ', ')] mask 0x$hexMask" 'DarkGray'
-                    $res = Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask)
-                    AutoLog "[AutoOpt][GPU] Set-DeviceAffinity returned: $res" 'DarkGray'
-                    $occupiedCoresRef.Value += $assigned
-                }
-            }
-        }
-
-        function Assign-NICDevice($nic, [ref]$usedCoresRef, [ref]$usedSmtSetsRef, $pCoreIndicesParam, $smtSetsParam, [ref]$assignedMapRef, [ref]$weakOccupiedCoresRef, [bool]$preferBest) {
-            AutoLog "[AutoOpt][NIC] Assigning NIC: $($nic.DisplayName)" 'DarkGray'
-            $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $pCoreIndicesParam -smtSetsParam $smtSetsParam -preferBestCPPC $preferBest
-            $shared = $false
-            if ($f -eq $null) {
-                $preferred = @('Audio','Mouse','Controller')
-                $share = Find-ShareableCore -preferredSharingPartners $preferred -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -smtSets $smtSetsParam -preferSmt $true -assignedMap $assignedMapRef.Value
-                if ($share) {
-                    $f = @{ Core = $share.Core; SmtId = $share.SmtId; Shared = $true }
-                    $shared = $true
-                    AutoLog "[AutoOpt][NIC] No free P-core; allowing sharing on core $($f.Core) (mode $($share.ShareMode))" 'DarkGray'
-                }
-            }
-            if ($f -ne $null) {
-                $core = $f.Core
-                $smtid = $f.SmtId
-                if ($f.Shared) {
-                    $usedCoresRef.Value[[int]$core] = $true
-                } else {
-                    Reserve-Core $core $usedCoresRef $usedSmtSetsRef $smtid
-                }
-                $assignedMapRef.Value[$nic] = @($core)
-                if ($nic.Role -eq 'NDIS') {
-                    try {
-                        $ndisMode = $script:autoNdisAffinityMode
-                        $valueToSet = "$core"
-                        $formattedNicPath = Format-RegistryPathForDisplay $nic.RegistryPath
-                        AutoLog "[AutoOpt][NIC] NDIS affinity mode: $ndisMode  (adapter: $formattedNicPath)" 'DarkGray'
-                        if ($ndisMode -eq 'RSS' -or $ndisMode -eq 'BOTH') {
-                            Set-ItemProperty -Path $nic.RegistryPath -Name "*RssBaseProcNumber" -Value $valueToSet -Type String -ErrorAction Stop
-                            AutoLog "[AutoOpt][NIC] Wrote *RssBaseProcNumber to $formattedNicPath -> $valueToSet" 'DarkGray'
-                            Set-ItemProperty -Path $nic.RegistryPath -Name "*NumRssQueues" -Value "1" -Type String -ErrorAction Stop
-                            AutoLog "[AutoOpt][NIC] Set *NumRssQueues to 1 for NDIS adapter" 'DarkGray'
-                            Set-ItemProperty -Path $nic.RegistryPath -Name "*RssBaseProcGroup" -Value "0" -Type String -ErrorAction Stop
-                            Set-ItemProperty -Path $nic.RegistryPath -Name "*NumaNodeId" -Value "0" -Type String -ErrorAction Stop
-                            Set-ItemProperty -Path $nic.RegistryPath -Name "*MaxRssProcessors" -Value "1" -Type String -ErrorAction Stop
-                            Set-ItemProperty -Path $nic.RegistryPath -Name "*RSSMaxProcGroup" -Value "0" -Type String -ErrorAction Stop
-                            Set-ItemProperty -Path $nic.RegistryPath -Name "*RssMaxProcNumber" -Value $valueToSet -Type String -ErrorAction Stop
-                            AutoLog "[AutoOpt][NIC] Set *RssBaseProcGroup=0, *NumaNodeId=0, *MaxRssProcessors=1, *RSSMaxProcGroup=0, *RssMaxProcNumber=$valueToSet" 'DarkGray'
-                        }
-                        if ($ndisMode -eq 'IRQ' -or $ndisMode -eq 'BOTH') {
-                            $irqTargetPath = if ($nic.PSObject.Properties.Name -contains 'ConfigPath' -and $nic.ConfigPath) { $nic.ConfigPath } else { $nic.RegistryPath }
-                            $formattedIrqPath = Format-RegistryPathForDisplay $irqTargetPath
-                            $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                            Set-DeviceAffinity $irqTargetPath ("0x" + $mask) | Out-Null
-                            AutoLog "[AutoOpt][NIC] NDIS IRQ Policy: Set AssignmentSetOverride=0x$mask + DevicePolicy=4 at $formattedIrqPath -> core $core" 'DarkGray'
-                        }
-                    } catch {
-                        Write-Host "[AutoOpt][NIC] Failed to write NDIS settings to $($nic.RegistryPath): $_" -ForegroundColor Yellow
-                    }
-                } else {
-                    $targetRegistryPath = Get-NetworkAdapterAffinityRegistryPath $nic
-                    $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                    $formattedTargetPath = Format-RegistryPathForDisplay $targetRegistryPath
-                    AutoLog "[AutoOpt][NIC] Setting affinity via Set-DeviceAffinity at $formattedTargetPath -> core $core mask 0x$mask" 'DarkGray'
-                    $res = Set-DeviceAffinity $targetRegistryPath ("0x" + $mask)
-                    AutoLog "[AutoOpt][NIC] Set-DeviceAffinity returned: $res" 'DarkGray'
-                }
-                $weakOccupiedCoresRef.Value += @($core)
-            } else {
-                Write-Host "[AutoOpt][NIC] WARNING - could not allocate NIC a P-core" -ForegroundColor Yellow
-                $assignedMapRef.Value[$nic] = @()
-            }
-        }
-
-        function Assign-USBDevice($usb, [ref]$usedCoresRef, [ref]$usedSmtSetsRef, $pCoreIndicesParam, $eCoreIndicesParam, $smtSetsParam, [ref]$assignedMapRef, [ref]$occupiedCoresRef, [ref]$weakOccupiedCoresRef, [bool]$preferBest) {
-            $roles = Get-AutoOptRoles $usb
-            $isControllerRole = ($roles -contains 'Controller')
-            $hasMouse = ($roles -contains 'Mouse')
-            $singleAudio = ($roles.Count -eq 1 -and $roles -contains 'Audio')
-            $singleKeyboard = ($roles.Count -eq 1 -and $roles -contains 'Keyboard')
-            $hasOnlyAudioRole = ($roles.Count -eq 1 -and $roles -contains 'Audio')
-            $hasAudio = ($roles -contains 'Audio')
-            $isMixedAudioRole = ($hasAudio -and $roles.Count -gt 1)
-            AutoLog "[AutoOpt][USB] $($usb.DisplayName)" 'DarkGray'
-            if ($singleAudio -or $hasOnlyAudioRole) {
-                $audioPreferBest = $preferBest
-                $ecore = Find-FreeECore -usedCoresRef $usedCoresRef -eCoreIndices $eCoreIndicesParam
-                if ($ecore -ne $null) {
-                    Reserve-Core $ecore $usedCoresRef $usedSmtSetsRef $null
-                    $assignedMapRef.Value[$usb] = @($ecore)
-                    $mask = "{0:X16}" -f ([uint64](1 -shl $ecore))
-                    AutoLog "[AutoOpt][USB] Single-audio USB assigned E-core $ecore mask 0x$mask" 'DarkGray'
-                    $res = Set-DeviceAffinity $usb.RegistryPath ("0x" + $mask)
-                    AutoLog "[AutoOpt][USB] Set-DeviceAffinity returned: $res" 'DarkGray'
-                    $weakOccupiedCoresRef.Value += @($ecore)
-                    return
-                } else {
-                    if (-not $script:IsDualCCDCpu) {
-                        $smtId0 = Get-SmtSetIdForCore -core 0 -smtSets $smtSetsParam
-                        Reserve-Core 0 $usedCoresRef $usedSmtSetsRef $smtId0
-                        $assignedMapRef.Value[$usb] = @(0)
-                        $mask = "{0:X16}" -f ([uint64](1 -shl 0))
-                        AutoLog "[AutoOpt][USB] No E-core; force-assigned core 0 (reserved for audio) mask 0x$mask" 'DarkGray'
-                        $res = Set-DeviceAffinity $usb.RegistryPath ("0x" + $mask)
-                        AutoLog "[AutoOpt][USB] Set-DeviceAffinity returned: $res" 'DarkGray'
-                        $weakOccupiedCoresRef.Value += @([int]0)
-                        return
-                    }
-                    AutoLog "[AutoOpt][USB] No E-core and dual-CCD; falling back to P-core with best remaining CPPC" 'DarkGray'
-                }
-                $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $pCoreIndicesParam -smtSetsParam $smtSetsParam -preferBestCPPC $audioPreferBest
-                if ($f -eq $null) {
-                    $preferred = @('Audio','Mouse')
-                    $share = Find-ShareableCore -preferredSharingPartners $preferred -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -smtSets $smtSetsParam -preferSmt $true -assignedMap $assignedMapRef.Value
-                    if ($share) {
-                        $f = @{ Core = $share.Core; SmtId = $share.SmtId; Shared = $true }
-                        AutoLog "[AutoOpt][USB] No free P-core; allowing sharing on core $($f.Core) (mode $($share.ShareMode))" 'DarkGray'
-                    }
-                }
-                if ($f -ne $null) {
-                    $core = $f.Core
-                    $smtid = $f.SmtId
-                    if ($f.Shared) {
-                        $usedCoresRef.Value[[int]$core] = $true
-                    } else {
-                        Reserve-Core $core $usedCoresRef $usedSmtSetsRef $smtid
-                    }
-                    $assignedMapRef.Value[$usb] = @($core)
-                    $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                    $formattedUsbPath = Format-RegistryPathForDisplay $usb.RegistryPath
-                    AutoLog "[AutoOpt][USB] Single-audio USB P-core fallback: $formattedUsbPath -> core $core mask 0x$mask" 'DarkGray'
-                    $res = Set-DeviceAffinity $usb.RegistryPath ("0x" + $mask)
-                    AutoLog "[AutoOpt][USB] Set-DeviceAffinity returned: $res" 'DarkGray'
-                    $weakOccupiedCoresRef.Value += @($core)
-                } else {
-                    Write-Host "[AutoOpt][USB] WARNING - could not allocate core for single-audio USB $($usb.DisplayName)" -ForegroundColor Yellow
-                    $assignedMapRef.Value[$usb] = @()
-                }
-                return
-            }
-            $filteredPCoreIndices = $pCoreIndicesParam
-            if ($isMixedAudioRole -and -not $script:IsDualCCDCpu) {
-                $filteredPCoreIndices = @($pCoreIndicesParam | Where-Object { $_ -ne 0 })
-                AutoLog "[AutoOpt][USB] Mixed audio role: excluding core 0 and e-cores from candidates" 'DarkGray'
-            }
-            $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $filteredPCoreIndices -smtSetsParam $smtSetsParam -preferBestCPPC $preferBest
-            if ($f -eq $null) {
-                if (-not $hasMouse -and -not $isControllerRole) {
-                    $preferred = @('Audio','Mouse')
-                    $share = Find-ShareableCore -preferredSharingPartners $preferred -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -smtSets $smtSetsParam -preferSmt $true -assignedMap $assignedMapRef.Value
-                    if ($share) {
-                        $rejectShare = $false
-                        if ($isMixedAudioRole -and -not $script:IsDualCCDCpu) {
-                            if ($share.Core -eq 0 -or -not (Is-PCore $share.Core)) { $rejectShare = $true }
-                        }
-                        if (-not $rejectShare) {
-                            $f = @{ Core = $share.Core; SmtId = $share.SmtId; Shared = $true }
-                            AutoLog "[AutoOpt][USB] No free P-core; allowing sharing on core $($f.Core) (mode $($share.ShareMode))" 'DarkGray'
-                        }
-                    }
-                }
-            }
-            if ($f -ne $null) {
-                $core = $f.Core
-                $smtid = $f.SmtId
-                if ($f.Shared) {
-                    $usedCoresRef.Value[[int]$core] = $true
-                } else {
-                    Reserve-Core $core $usedCoresRef $usedSmtSetsRef $smtid
-                }
-                $assignedMapRef.Value[$usb] = @($core)
-                $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                $formattedUsbPath = Format-RegistryPathForDisplay $usb.RegistryPath
-                AutoLog "[AutoOpt][USB] Setting USB affinity: $formattedUsbPath -> core $core mask 0x$mask" 'DarkGray'
-                $res = Set-DeviceAffinity $usb.RegistryPath ("0x" + $mask)
-                AutoLog "[AutoOpt][USB] Set-DeviceAffinity returned: $res" 'DarkGray'
-                if ($isControllerRole) { $occupiedCoresRef.Value += @($core) }
-                if ($hasMouse) { $occupiedCoresRef.Value += @($core) }
-                if ($singleKeyboard) { $weakOccupiedCoresRef.Value += @($core) }
-            } else {
-                Write-Host "[AutoOpt][USB] WARNING - could not allocate P-core for USB $($usb.DisplayName)" -ForegroundColor Yellow
-                $assignedMapRef.Value[$usb] = @()
-            }
-        }
-
-        function Assign-AudioPCIDevice($aud, [ref]$usedCoresRef, [ref]$usedSmtSetsRef, $pCoreIndicesParam, $eCoreIndicesParam, $smtSetsParam, [ref]$assignedMapRef, [ref]$weakOccupiedCoresRef, [bool]$preferBest) {
-            AutoLog "[AutoOpt][AudioPCI] Assigning: $($aud.DisplayName)" 'DarkGray'
-            $ecore = Find-FreeECore -usedCoresRef $usedCoresRef -eCoreIndices $eCoreIndicesParam
-            if ($ecore -ne $null) {
-                Reserve-Core $ecore $usedCoresRef $usedSmtSetsRef $null
-                $assignedMapRef.Value[$aud] = @($ecore)
-                $mask = "{0:X16}" -f ([uint64](1 -shl $ecore))
-                AutoLog "[AutoOpt][AudioPCI] Assigned E-core $ecore mask 0x$mask" 'DarkGray'
-                $res = Set-DeviceAffinity $aud.RegistryPath ("0x" + $mask)
-                AutoLog "[AutoOpt][AudioPCI] Set-DeviceAffinity returned: $res" 'DarkGray'
-                $weakOccupiedCoresRef.Value += @($ecore)
-            } else {
-                if (-not $script:IsDualCCDCpu) {
-                    $smtId0 = Get-SmtSetIdForCore -core 0 -smtSets $smtSetsParam
-                    Reserve-Core 0 $usedCoresRef $usedSmtSetsRef $smtId0
-                    $assignedMapRef.Value[$aud] = @(0)
-                    $mask = "{0:X16}" -f ([uint64](1 -shl 0))
-                    AutoLog "[AutoOpt][AudioPCI] No E-core; force-assigned core 0 (reserved for audio) mask 0x$mask" 'DarkGray'
-                    $res = Set-DeviceAffinity $aud.RegistryPath ("0x" + $mask)
-                    AutoLog "[AutoOpt][AudioPCI] Set-DeviceAffinity returned: $res" 'DarkGray'
-                    $weakOccupiedCoresRef.Value += @([int]0)
-                    return
-                }
-                $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $pCoreIndicesParam -smtSetsParam $smtSetsParam -preferBestCPPC $preferBest
-                if ($f -ne $null) {
-                    $core = $f.Core
-                    Reserve-Core $core $usedCoresRef $usedSmtSetsRef $f.SmtId
-                    $assignedMapRef.Value[$aud] = @($core)
-                    $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                    AutoLog "[AutoOpt][AudioPCI] No E-core; assigned P-core $core mask 0x$mask" 'DarkGray'
-                    $res = Set-DeviceAffinity $aud.RegistryPath ("0x" + $mask)
-                    AutoLog "[AutoOpt][AudioPCI] Set-DeviceAffinity returned: $res" 'DarkGray'
-                    $weakOccupiedCoresRef.Value += @($core)
-                } else {
-                    Write-Host "[AutoOpt][AudioPCI] WARNING - could not assign Audio PCI" -ForegroundColor Yellow
-                    $assignedMapRef.Value[$aud] = @()
-                }
-            }
-        }
-
-        if ($script:IsDualCCDCpu) {
-            foreach ($gpu in $gpus) {
-                $pre = Find-GPUCores -pCoreIndicesParam $pCoreIndices -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
-                if ($pre) {
-                    $gpuPreReserved[$gpu] = $pre
-                    for ($i = 0; $i -lt $pre.Cores.Count; $i++) {
-                        $c = [int]$pre.Cores[$i]
-                        $sid = if ($pre.SmtIds.Count -gt $i) { $pre.SmtIds[$i] } else { Get-SmtSetIdForCore -core $c -smtSets $smtSets }
-                        Reserve-Core $c ([ref]$usedCores) ([ref]$usedSmtSets) $sid
-                    }
-                }
-            }
-        }
-
-        if ($script:IsDualCCDCpu) {
-
-            $usbNonSingleAudio = @($usbs | Where-Object {
-                $norm = Get-AutoOptRoles $_
-                -not (($norm.Count -eq 1) -and ($norm -contains 'Audio'))
-            })
-
-            foreach ($gpu in $gpus) {
-                Assign-GPUDevice $gpu ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $smtSets $htEnabled ([ref]$assignedMap) ([ref]$occupiedCores)
-            }
-            foreach ($usb in $usbNonSingleAudio) {
-                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
-            }
-            foreach ($nic in $nics) {
-                Assign-NICDevice $nic ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
-            }
-            foreach ($aud in $audioPCI) {
-                Assign-AudioPCIDevice $aud ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
-            }
-            foreach ($usb in $usbSingleAudio) {
-                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
-            }
-
-        } else {
-
-            $physUnits = [System.Collections.ArrayList]::new()
-            if ($htEnabled -and $smtSets.Count -gt 0) {
-                foreach ($s in ($smtSets | Sort-Object { $_.Id })) {
-                    $rating = 0
-                    if ($script:cppcEnabled) {
-                        foreach ($c in $s.Cores) {
-                            $r = if ($script:cppcRatings.ContainsKey([int]$c)) { $script:cppcRatings[[int]$c] } else { 0 }
-                            if ($r -gt $rating) { $rating = $r }
-                        }
-                    }
-                    [void]$physUnits.Add(@{
-                        Id          = $s.Id
-                        Cores       = @($s.Cores)
-                        Rating      = $rating
-                        PrimaryCore = [int]$s.Cores[0]
-                        SiblingCore = if ($s.Cores.Count -gt 1) { [int]$s.Cores[1] } else { $null }
-                    })
-                }
-            } else {
-                foreach ($c in ($pCoreIndices | Sort-Object)) {
-                    $rating = if ($script:cppcEnabled -and $script:cppcRatings.ContainsKey([int]$c)) { $script:cppcRatings[[int]$c] } else { 0 }
-                    [void]$physUnits.Add(@{
-                        Id          = [int]$c
-                        Cores       = @([int]$c)
-                        Rating      = $rating
-                        PrimaryCore = [int]$c
-                        SiblingCore = $null
-                    })
-                }
-            }
-            $totalPhysUnits = $physUnits.Count
-
-            AutoLog "[Plan] Phase 1: $totalPhysUnits physical units built (HT=$htEnabled)" 'DarkGray'
-
-            $deviceSlots = [System.Collections.ArrayList]::new()
-
-            foreach ($aud in $audioPCI) {
-                [void]$deviceSlots.Add(@{
-                    Device   = $aud
-                    Role     = 'Audio'
-                    Priority = 0
-                    CanShare = $true
-                    MustIsolate = $false
-                    IsECoreEligible = $true
-                })
-            }
-
-            foreach ($usba in $usbSingleAudio) {
-                [void]$deviceSlots.Add(@{
-                    Device   = $usba
-                    Role     = 'Audio'
-                    Priority = 0
-                    CanShare = $true
-                    MustIsolate = $false
-                    IsECoreEligible = $true
-                })
-            }
-
-            foreach ($nic in $nics) {
-                [void]$deviceSlots.Add(@{
-                    Device   = $nic
-                    Role     = 'NIC'
-                    Priority = 1
-                    CanShare = $true
-                    MustIsolate = $false
-                    IsECoreEligible = $false
-                })
-            }
-
-            $usbNonAudio = $usbs | Where-Object {
-                $norm = Get-AutoOptRoles $_
-                -not (($norm.Count -eq 1) -and ($norm -contains 'Audio'))
-            }
-            foreach ($usb in $usbNonAudio) {
-                $roles = Get-AutoOptRoles $usb
-                $hasMouse = ($roles -contains 'Mouse')
-                $hasController = ($roles -contains 'Controller')
-                $hasKeyboard = ($roles -contains 'Keyboard')
-
-                if ($hasController) {
-                    [void]$deviceSlots.Add(@{
-                        Device   = $usb
-                        Role     = 'Controller'
-                        Priority = 4
-                        CanShare = $false
-                        MustIsolate = $true
-                        IsECoreEligible = $false
-                    })
-                } elseif ($hasMouse) {
-                    [void]$deviceSlots.Add(@{
-                        Device   = $usb
-                        Role     = 'Mouse'
-                        Priority = 3
-                        CanShare = $false
-                        MustIsolate = $true
-                        IsECoreEligible = $false
-                    })
-                } elseif ($hasKeyboard) {
-                    [void]$deviceSlots.Add(@{
-                        Device   = $usb
-                        Role     = 'Keyboard'
-                        Priority = 2
-                        CanShare = $true
-                        MustIsolate = $false
-                        IsECoreEligible = $false
-                    })
-                } else {
-                    [void]$deviceSlots.Add(@{
-                        Device   = $usb
-                        Role     = 'Other'
-                        Priority = 1
-                        CanShare = $true
-                        MustIsolate = $false
-                        IsECoreEligible = $false
-                    })
-                }
-            }
-
-            $gpuSlots   = @($gpus)
-            $mouseSlots = @($deviceSlots | Where-Object { $_.Role -eq 'Mouse' })
-            $ctrlSlots  = @($deviceSlots | Where-Object { $_.Role -eq 'Controller' })
-            $kbSlots    = @($deviceSlots | Where-Object { $_.Role -eq 'Keyboard' })
-            $nicSlots   = @($deviceSlots | Where-Object { $_.Role -eq 'NIC' })
-            $audioSlots = @($deviceSlots | Where-Object { $_.Role -eq 'Audio' })
-            $otherSlots = @($deviceSlots | Where-Object { $_.Role -eq 'Other' })
-
-            $hasControllerDevice = ($ctrlSlots.Count -gt 0)
-            $hasMouseDevice      = ($mouseSlots.Count -gt 0)
-
-            $plan = @{}
-
-            function Get-AutoOptECorePriorityForSlot($slot) {
-                switch ([string]$slot.Role) {
-                    'Controller' { return 0 }
-                    'Mouse'      { return 1 }
-                    'Keyboard'   { return 2 }
-                    'NIC'        { return 3 }
-                    'Audio'      { return 4 }
-                    default      { return 5 }
-                }
-            }
-
-            $availableECoresForPlan = if ($forceGpuLogical8And10) { @($eCoreIndices | Where-Object { -not ($specialGpuCores -contains [int]$_) }) } else { @($eCoreIndices) }
-            $availableECoresForPlan = @($availableECoresForPlan | Sort-Object)
-            if ($availableECoresForPlan.Count -gt 0) {
-                $ecoreCandidateSlots = [System.Collections.ArrayList]::new()
-                foreach ($s in $ctrlSlots)  { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $mouseSlots) { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $kbSlots)    { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $nicSlots)   { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $audioSlots) { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $otherSlots) { [void]$ecoreCandidateSlots.Add($s) }
-
-                $orderedECoreSlots = @($ecoreCandidateSlots | Sort-Object { Get-AutoOptECorePriorityForSlot $_ }, { [string]$_.Device.DisplayName })
-                foreach ($slot in $orderedECoreSlots) {
-                    if ($availableECoresForPlan.Count -le 0) { break }
-                    $ecore = if ($script:cppcEnabled) { Get-WeakestCoreByCPPC $availableECoresForPlan } else { [int]$availableECoresForPlan[0] }
-                    if ($null -eq $ecore) { break }
-                    $plan[$slot.Device] = @([int]$ecore)
-                    $availableECoresForPlan = @($availableECoresForPlan | Where-Object { [int]$_ -ne [int]$ecore })
-                    AutoLog "[Plan][ECore] $($slot.Role) '$($slot.Device.DisplayName)' -> E-core $ecore" 'DarkGray'
-                }
-            }
-
-            $mouseSlots = @($mouseSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
-            $ctrlSlots  = @($ctrlSlots  | Where-Object { -not $plan.ContainsKey($_.Device) })
-            $kbSlots    = @($kbSlots    | Where-Object { -not $plan.ContainsKey($_.Device) })
-            $nicSlots   = @($nicSlots   | Where-Object { -not $plan.ContainsKey($_.Device) })
-            $audioSlots = @($audioSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
-            $otherSlots = @($otherSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
-
-            $isolatedCount = $mouseSlots.Count + $ctrlSlots.Count
-            $shareableCount = $audioSlots.Count + $nicSlots.Count + $kbSlots.Count
-
-            $nonGpuDeviceCount = $isolatedCount + $shareableCount
-            $gpuUnitsNeeded    = if ($gpuSlots.Count -gt 0) { 2 } else { 0 }
-
-            AutoLog "[Plan] Phase 2: GPU=$($gpuSlots.Count) Mouse=$($mouseSlots.Count) Ctrl=$($ctrlSlots.Count) KB=$($kbSlots.Count) NIC=$($nicSlots.Count) Audio=$($audioSlots.Count) ECorePre=$($plan.Count)" 'DarkGray'
-
-            $unitsAfterGPU     = $totalPhysUnits - $gpuUnitsNeeded
-            $unitsForIsolated  = [math]::Min($isolatedCount, $unitsAfterGPU)
-            $unitsForShareable = [math]::Max(0, $unitsAfterGPU - $unitsForIsolated)
-            $needsSharing      = ($shareableCount -gt $unitsForShareable)
-            $hasSurplus        = ($nonGpuDeviceCount -lt $unitsAfterGPU)
-            $surplusCount      = if ($hasSurplus) { $unitsAfterGPU - $nonGpuDeviceCount } else { 0 }
-
-            $excludeCore0ForGPU = $true
-
-            AutoLog "[Plan] Phase 3: unitsAfterGPU=$unitsAfterGPU iso=$isolatedCount share=$shareableCount forShare=$unitsForShareable needsSharing=$needsSharing surplus=$hasSurplus($surplusCount) excl0=$excludeCore0ForGPU" 'DarkGray'
-
-            $sortedUnits = @($physUnits | Sort-Object { $_.Id })
-            $adjacentPairs = [System.Collections.ArrayList]::new()
-            for ($i = 0; $i -lt $sortedUnits.Count - 1; $i++) {
-                $u1 = $sortedUnits[$i]
-                $u2 = $sortedUnits[$i + 1]
-                if (([int]$u2.Id - [int]$u1.Id) -ne 1) { continue }
-                $skipPair = $false
-                if ($excludeCore0ForGPU) {
-                    foreach ($c in $u1.Cores) { if ([int]$c -eq 0) { $skipPair = $true; break } }
-                    if (-not $skipPair) { foreach ($c in $u2.Cores) { if ([int]$c -eq 0) { $skipPair = $true; break } } }
-                }
-                if ($skipPair) { continue }
-                $combinedRating = [int]$u1.Rating + [int]$u2.Rating
-                [void]$adjacentPairs.Add(@{ Unit1 = $u1; Unit2 = $u2; CombinedRating = $combinedRating })
-            }
-
-            $gpuPlan = $null
-            if ((-not $forceGpuLogical8And10) -and $gpuSlots.Count -gt 0 -and $adjacentPairs.Count -gt 0) {
-                if ($hasSurplus -and $script:cppcEnabled) {
-                    $unitsByRatingDesc = @($physUnits | Sort-Object { $_.Rating } -Descending)
-                    $freeUnitIds = @{}
-                    $reserved = 0
-                    foreach ($u in $unitsByRatingDesc) {
-                        if ($reserved -ge $surplusCount) { break }
-                        $freeUnitIds[[int]$u.Id] = $true
-                        $reserved++
-                    }
-                    $eligiblePairs = @($adjacentPairs | Where-Object {
-                        (-not $freeUnitIds.ContainsKey([int]$_.Unit1.Id)) -and
-                        (-not $freeUnitIds.ContainsKey([int]$_.Unit2.Id))
-                    })
-                    if ($eligiblePairs.Count -gt 0) {
-                        $gpuPlan = @($eligiblePairs | Sort-Object { 0 - [int]$_.CombinedRating }, { 0 - [int]$_.Unit1.Rating }, { 0 - [int]$_.Unit2.Rating }, { [int]$_.Unit1.Id }, { [int]$_.Unit2.Id })[0]
-                    } else {
-                        $gpuPlan = @($adjacentPairs | Sort-Object { 0 - [int]$_.CombinedRating }, { 0 - [int]$_.Unit1.Rating }, { 0 - [int]$_.Unit2.Rating }, { [int]$_.Unit1.Id }, { [int]$_.Unit2.Id })[0]
-                    }
-                } elseif ($script:cppcEnabled) {
-                    $gpuPlan = @($adjacentPairs | Sort-Object { 0 - [int]$_.CombinedRating }, { 0 - [int]$_.Unit1.Rating }, { 0 - [int]$_.Unit2.Rating }, { [int]$_.Unit1.Id }, { [int]$_.Unit2.Id })[0]
-                } else {
-                    $gpuPlan = @($adjacentPairs | Where-Object { $_.Unit1.PrimaryCore -ge 2 } | Sort-Object { 0 - [int]$_.Unit2.PrimaryCore }, { 0 - [int]$_.Unit1.PrimaryCore })[0]
-                    if (-not $gpuPlan) { $gpuPlan = @($adjacentPairs | Sort-Object { 0 - [int]$_.Unit2.PrimaryCore }, { 0 - [int]$_.Unit1.PrimaryCore })[0] }
-                }
-            }
-
-            $gpuCoreAssignment = @()
-            $gpuConsumedUnitIds = @{}
-            if ($forceGpuLogical8And10) {
-                $gpuCoreAssignment = @($specialGpuCores)
-                foreach ($gc in @($gpuCoreAssignment)) {
-                    $gpuUnit = $physUnits | Where-Object { @($_.Cores) -contains [int]$gc } | Select-Object -First 1
-                    if ($gpuUnit) { $gpuConsumedUnitIds[[int]$gpuUnit.Id] = $true }
-                }
-                AutoLog "[Plan] Phase 4: GPU fixed override (>=6 physical cores + SMT ON + adjacency validated) -> logical cores [$($gpuCoreAssignment -join ', ')]" 'DarkGray'
-            } elseif ($gpuPlan) {
-                $gpuCoreAssignment = @($gpuPlan.Unit1.PrimaryCore, $gpuPlan.Unit2.PrimaryCore)
-                $gpuConsumedUnitIds[[int]$gpuPlan.Unit1.Id] = $true
-                $gpuConsumedUnitIds[[int]$gpuPlan.Unit2.Id] = $true
-                AutoLog "[Plan] Phase 4: GPU → units $($gpuPlan.Unit1.Id),$($gpuPlan.Unit2.Id) → cores [$($gpuCoreAssignment -join ', ')] (CPPC=$($gpuPlan.CombinedRating))" 'DarkGray'
-            }
-
-            $remainingUnits = @($physUnits | Where-Object { -not $gpuConsumedUnitIds.ContainsKey([int]$_.Id) })
-
-            $audioDevicesToPlan = [System.Collections.ArrayList]::new()
-            foreach ($slot in $audioSlots) { [void]$audioDevicesToPlan.Add($slot) }
-
-            $shareablePCoreSlots = [System.Collections.ArrayList]::new()
-            foreach ($slot in $audioDevicesToPlan) { [void]$shareablePCoreSlots.Add($slot) }
-            foreach ($slot in $nicSlots) { [void]$shareablePCoreSlots.Add($slot) }
-            foreach ($slot in $kbSlots) { [void]$shareablePCoreSlots.Add($slot) }
-
-            $shareablePCoreCount = $shareablePCoreSlots.Count
-            $unitsForShareableRecalc = [math]::Max(0, $remainingUnits.Count - $isolatedCount)
-            $needsSharingRecalc = ($shareablePCoreCount -gt $unitsForShareableRecalc)
-            $hasSurplusRecalc = (($isolatedCount + $shareablePCoreCount) -lt $remainingUnits.Count)
-            $surplusRecalc = if ($hasSurplusRecalc) { $remainingUnits.Count - $isolatedCount - $shareablePCoreCount } else { 0 }
-
-            AutoLog "[Plan] Phase 5: remaining=$($remainingUnits.Count) iso=$isolatedCount sharePCore=$shareablePCoreCount sharing=$needsSharingRecalc surplus=$hasSurplusRecalc($surplusRecalc)" 'DarkGray'
-
-            if ($script:cppcEnabled) {
-                $unitsByWorst = @($remainingUnits | Sort-Object { $_.Rating })
-                $unitsByBest  = @($remainingUnits | Sort-Object { $_.Rating } -Descending)
-            } else {
-                $unitsByWorst = @($remainingUnits | Sort-Object { $_.Id })
-                $unitsByBest  = @($remainingUnits | Sort-Object { $_.Id } -Descending)
-            }
-
-            $avoidCore0ForNonCppcSurplus = $false
-            if ((-not $script:cppcEnabled) -and (-not $needsSharingRecalc) -and $hasSurplusRecalc) {
-                $unitsWithoutCore0 = @($remainingUnits | Where-Object { -not ($_.Cores -contains 0) })
-                $requiredNonCore0Units = $isolatedCount + $shareablePCoreCount
-                if ($unitsWithoutCore0.Count -ge $requiredNonCore0Units) {
-                    $avoidCore0ForNonCppcSurplus = $true
-                    $unitsByWorst = @($unitsWithoutCore0 | Sort-Object { $_.Id }) + @($remainingUnits | Where-Object { $_.Cores -contains 0 } | Sort-Object { $_.Id })
-                    AutoLog "[Plan] Non-CPPC surplus: core 0 avoided because non-core0 units cover all remaining devices" 'DarkGray'
-                }
-            }
-
-            $consumedUnitIds = @{}
-            function Consume-Unit($unitId) { $consumedUnitIds[[int]$unitId] = $true }
-            function Get-FirstAvailableUnit($sortedList) {
-                foreach ($u in $sortedList) {
-                    if (-not $consumedUnitIds.ContainsKey([int]$u.Id)) { return $u }
-                }
-                return $null
-            }
-
-            if (-not $needsSharingRecalc) {
-                if ($hasSurplusRecalc -and $script:cppcEnabled) {
-                    $orderedSlots = [System.Collections.ArrayList]::new()
-                    foreach ($s in $audioDevicesToPlan) { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $nicSlots)           { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $kbSlots)            { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $mouseSlots)         { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $ctrlSlots)          { [void]$orderedSlots.Add($s) }
-                    foreach ($slot in $orderedSlots) {
-                        $unit = Get-FirstAvailableUnit $unitsByWorst
-                        if ($unit) {
-                            Consume-Unit $unit.Id
-                            $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating))" 'DarkGray'
-                        }
-                    }
-                } elseif ($script:cppcEnabled) {
-                    $orderedSlots = [System.Collections.ArrayList]::new()
-                    foreach ($s in $ctrlSlots)          { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $mouseSlots)         { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $kbSlots)            { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $nicSlots)           { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $audioDevicesToPlan) { [void]$orderedSlots.Add($s) }
-                    foreach ($slot in $orderedSlots) {
-                        $unit = Get-FirstAvailableUnit $unitsByBest
-                        if ($unit) {
-                            Consume-Unit $unit.Id
-                            $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating))" 'DarkGray'
-                        }
-                    }
-                } else {
-                    $orderedSlots = [System.Collections.ArrayList]::new()
-                    foreach ($s in $audioDevicesToPlan) {
-                        $core0Unit = $remainingUnits | Where-Object { $_.Cores -contains 0 } | Select-Object -First 1
-                        if ((-not $avoidCore0ForNonCppcSurplus) -and $core0Unit -and -not $consumedUnitIds.ContainsKey([int]$core0Unit.Id)) {
-                            Consume-Unit $core0Unit.Id
-                            $plan[$s.Device] = @(0)
-                            AutoLog "[Plan] Audio → core 0 (non-CPPC reserve)" 'DarkGray'
-                        } else { [void]$orderedSlots.Add($s) }
-                    }
-                    foreach ($s in $mouseSlots)  { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $ctrlSlots)   { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $nicSlots)    { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $kbSlots)     { [void]$orderedSlots.Add($s) }
-                    foreach ($slot in $orderedSlots) {
-                        $unit = Get-FirstAvailableUnit $unitsByWorst
-                        if ($unit) {
-                            Consume-Unit $unit.Id
-                            $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore)" 'DarkGray'
-                        }
-                    }
-                }
-            } else {
-                if ($script:cppcEnabled) {
-                    $isoSlots = [System.Collections.ArrayList]::new()
-                    foreach ($s in $ctrlSlots)  { [void]$isoSlots.Add($s) }
-                    foreach ($s in $mouseSlots) { [void]$isoSlots.Add($s) }
-                    foreach ($slot in $isoSlots) {
-                        $unit = Get-FirstAvailableUnit $unitsByBest
-                        if ($unit) {
-                            Consume-Unit $unit.Id
-                            $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan][share] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating)) [isolated]" 'DarkGray'
-                        }
-                    }
-                } else {
-
-                    $sortedAscUnits = @($remainingUnits | Sort-Object { [int]$_.Id })
-                    $nUnits         = $sortedAscUnits.Count
-                    $predictedShareableUnits = $nUnits - $isolatedCount
-                    $hasOverflowIso          = ($predictedShareableUnits -le 0)
-
-                    if ($htEnabled -and $hasOverflowIso) {
-                        if ($mouseSlots.Count -gt 0) {
-                            $mUnit = $sortedAscUnits[$nUnits - 1]
-                            Consume-Unit $mUnit.Id
-                            $plan[$mouseSlots[0].Device] = @([int]$mUnit.PrimaryCore)
-                            AutoLog "[Plan][share] Mouse → unit $($mUnit.Id) core $($mUnit.PrimaryCore) [HT-ON overflow, highest set]" 'DarkGray'
-                        }
-                        if ($ctrlSlots.Count -gt 0) {
-                            $cUnit = $sortedAscUnits | Where-Object { -not $consumedUnitIds.ContainsKey([int]$_.Id) } | Select-Object -First 1
-                            if ($cUnit) {
-                                Consume-Unit $cUnit.Id
-                                $ctrlCore = if ($cUnit.SiblingCore -ne $null) { [int]$cUnit.SiblingCore } else { [int]$cUnit.PrimaryCore }
-                                $plan[$ctrlSlots[0].Device] = @($ctrlCore)
-                                AutoLog "[Plan][share] Controller → unit $($cUnit.Id) core $ctrlCore [HT-ON overflow, lowest set sibling]" 'DarkGray'
-                            }
-                        }
-                    } else {
-                        $startIdx = if ($hasOverflowIso) { 0 } else { 1 }
-                        $isoIdx   = $startIdx
-                        foreach ($isoRole in @('Mouse', 'Controller')) {
-                            $isoSlotList = if ($isoRole -eq 'Mouse') { $mouseSlots } else { $ctrlSlots }
-                            if ($isoSlotList.Count -gt 0 -and $isoSlotList[0].Device -ne $null -and $isoIdx -lt $nUnits) {
-                                $u = $sortedAscUnits[$isoIdx]
-                                Consume-Unit $u.Id
-                                $plan[$isoSlotList[0].Device] = @([int]$u.PrimaryCore)
-                                AutoLog "[Plan][share] $isoRole → unit $($u.Id) core $($u.PrimaryCore) [non-CPPC isolated, idx=$isoIdx]" 'DarkGray'
-                                $isoIdx++
-                            }
-                        }
-                    }
-                }
-
-                $availUnits = @($remainingUnits | Where-Object { -not $consumedUnitIds.ContainsKey([int]$_.Id) })
-                $actualAvail = $availUnits.Count
-
-                if ($actualAvail -le 0) {
-                    $mouseUnit = $null
-                    if ($mouseSlots.Count -gt 0 -and $plan.ContainsKey($mouseSlots[0].Device)) {
-                        $mouseCore = $plan[$mouseSlots[0].Device][0]
-                        $mouseUnit = $physUnits | Where-Object { $_.Cores -contains $mouseCore } | Select-Object -First 1
-                    }
-                    if ($mouseUnit) {
-                        $shareCore = if ($htEnabled -and $mouseUnit.SiblingCore -ne $null) { [int]$mouseUnit.SiblingCore } else { [int]$mouseUnit.PrimaryCore }
-                        $allShareSlots = [System.Collections.ArrayList]::new()
-                        foreach ($s in $audioDevicesToPlan) { [void]$allShareSlots.Add($s) }
-                        foreach ($s in $nicSlots)           { [void]$allShareSlots.Add($s) }
-                        foreach ($s in $kbSlots)            { [void]$allShareSlots.Add($s) }
-                        foreach ($slot in $allShareSlots) {
-                            $plan[$slot.Device] = @($shareCore)
-                            AutoLog "[Plan][share] $($slot.Role) → core $shareCore [Mouse unit sibling/same]" 'DarkGray'
-                        }
-                    } else {
-                        $fb = if ($remainingUnits.Count -gt 0) { [int]$remainingUnits[0].PrimaryCore } else { 0 }
-                        foreach ($slot in $shareablePCoreSlots) { $plan[$slot.Device] = @($fb) }
-                    }
-                } elseif ($actualAvail -ge $shareablePCoreCount) {
-                    if ($script:cppcEnabled) {
-                        $shareSlots = [System.Collections.ArrayList]::new()
-                        foreach ($s in $kbSlots)            { [void]$shareSlots.Add($s) }
-                        foreach ($s in $nicSlots)           { [void]$shareSlots.Add($s) }
-                        foreach ($s in $audioDevicesToPlan) { [void]$shareSlots.Add($s) }
-                        $sortedA = @($availUnits | Sort-Object { $_.Rating } -Descending)
-                        $idx = 0
-                        foreach ($slot in $shareSlots) {
-                            while ($idx -lt $sortedA.Count -and $consumedUnitIds.ContainsKey([int]$sortedA[$idx].Id)) { $idx++ }
-                            if ($idx -lt $sortedA.Count) {
-                                Consume-Unit $sortedA[$idx].Id
-                                $plan[$slot.Device] = @([int]$sortedA[$idx].PrimaryCore)
-                                $idx++
-                            }
-                        }
-                    } else {
-                        $sortedA = @($availUnits | Sort-Object { $_.Id })
-                        foreach ($s in $audioDevicesToPlan) {
-                            $c0u = $sortedA | Where-Object { $_.Cores -contains 0 } | Select-Object -First 1
-                            if ($c0u -and -not $consumedUnitIds.ContainsKey([int]$c0u.Id)) {
-                                Consume-Unit $c0u.Id; $plan[$s.Device] = @(0)
-                            } else {
-                                $u = $sortedA | Where-Object { -not $consumedUnitIds.ContainsKey([int]$_.Id) } | Select-Object -First 1
-                                if ($u) { Consume-Unit $u.Id; $plan[$s.Device] = @([int]$u.PrimaryCore) }
-                            }
-                        }
-                        foreach ($s in $nicSlots) {
-                            $u = $sortedA | Where-Object { -not $consumedUnitIds.ContainsKey([int]$_.Id) } | Select-Object -First 1
-                            if ($u) { Consume-Unit $u.Id; $plan[$s.Device] = @([int]$u.PrimaryCore) }
-                        }
-                        foreach ($s in $kbSlots) {
-                            $u = $sortedA | Where-Object { -not $consumedUnitIds.ContainsKey([int]$_.Id) } | Select-Object -First 1
-                            if ($u) { Consume-Unit $u.Id; $plan[$s.Device] = @([int]$u.PrimaryCore) }
-                        }
-                    }
-                } else {
-                    if ($script:cppcEnabled) {
-                        $sortedA = @($availUnits | Sort-Object { $_.Rating } -Descending)
-                    } else {
-                        $sortedA = @($availUnits | Sort-Object { $_.Id })
-                        $c0a = $sortedA | Where-Object { $_.Cores -contains 0 }
-                        if ($c0a) { $sortedA = @($c0a) + @($sortedA | Where-Object { -not ($_.Cores -contains 0) }) }
-                    }
-
-                    if ($actualAvail -eq 1) {
-                        $su = $sortedA[0]; Consume-Unit $su.Id
-                        if ($htEnabled -and $su.SiblingCore -ne $null) {
-                            foreach ($s in $audioDevicesToPlan) { $plan[$s.Device] = @([int]$su.PrimaryCore) }
-                            foreach ($s in $nicSlots)           { $plan[$s.Device] = @([int]$su.PrimaryCore) }
-                            foreach ($s in $kbSlots)            { $plan[$s.Device] = @([int]$su.SiblingCore) }
-                        } else {
-                            foreach ($slot in $shareablePCoreSlots) { $plan[$slot.Device] = @([int]$su.PrimaryCore) }
-                        }
-                    } elseif ($actualAvail -eq 2) {
-                        $audioNicUnit = $null; $kbUnit = $null
-                        if ($script:cppcEnabled) {
-                            $audioNicUnit = $sortedA[$sortedA.Count - 1]
-                            $kbUnit = $sortedA[0]
-                        } else {
-                            $audioNicUnit = $sortedA[0]
-                            $kbUnit = $sortedA[1]
-                        }
-                        Consume-Unit $audioNicUnit.Id; Consume-Unit $kbUnit.Id
-                        if ($htEnabled -and $audioNicUnit.SiblingCore -ne $null) {
-                            foreach ($s in $audioDevicesToPlan) { $plan[$s.Device] = @([int]$audioNicUnit.PrimaryCore) }
-                            foreach ($s in $nicSlots)           { $plan[$s.Device] = @([int]$audioNicUnit.SiblingCore) }
-                        } else {
-                            foreach ($s in $audioDevicesToPlan) { $plan[$s.Device] = @([int]$audioNicUnit.PrimaryCore) }
-                            foreach ($s in $nicSlots)           { $plan[$s.Device] = @([int]$audioNicUnit.PrimaryCore) }
-                        }
-                        foreach ($s in $kbSlots) { $plan[$s.Device] = @([int]$kbUnit.PrimaryCore) }
-                    } else {
-                        $shareSlots = [System.Collections.ArrayList]::new()
-                        if ($script:cppcEnabled) {
-                            foreach ($s in $kbSlots)            { [void]$shareSlots.Add($s) }
-                            foreach ($s in $nicSlots)           { [void]$shareSlots.Add($s) }
-                            foreach ($s in $audioDevicesToPlan) { [void]$shareSlots.Add($s) }
-                        } else {
-                            foreach ($s in $audioDevicesToPlan) { [void]$shareSlots.Add($s) }
-                            foreach ($s in $nicSlots)           { [void]$shareSlots.Add($s) }
-                            foreach ($s in $kbSlots)            { [void]$shareSlots.Add($s) }
-                        }
-                        $idx = 0
-                        foreach ($slot in $shareSlots) {
-                            while ($idx -lt $sortedA.Count -and $consumedUnitIds.ContainsKey([int]$sortedA[$idx].Id)) { $idx++ }
-                            if ($idx -lt $sortedA.Count) {
-                                Consume-Unit $sortedA[$idx].Id
-                                $plan[$slot.Device] = @([int]$sortedA[$idx].PrimaryCore)
-                                $idx++
-                            }
-                        }
-                    }
-                }
-            }
-
-            AutoLog "[Plan] Phase 5 complete: $($plan.Count) planned assignments" 'DarkGray'
-
-            foreach ($gpu in $gpus) {
-                if ($gpuCoreAssignment.Count -ge 2) {
-                    $assignedMap[$gpu] = $gpuCoreAssignment
-                    $maskInt = [uint64]0
-                    foreach ($c in $gpuCoreAssignment) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
-                    $hexMask = "{0:X16}" -f $maskInt
-                    AutoLog "[Exec][GPU] cores [$($gpuCoreAssignment -join ', ')] mask 0x$hexMask" 'DarkGray'
-                    Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask) | Out-Null
-                    $occupiedCores += $gpuCoreAssignment
-                    foreach ($c in $gpuCoreAssignment) {
-                        $usedCores[[int]$c] = $true
-                        $sid = Get-SmtSetIdForCore -core $c -smtSets $smtSets
-                        if ($sid -ne $null) { $usedSmtSets[[int]$sid] = $true }
-                    }
-                } else {
-                    Write-Host "[Exec][GPU] WARNING - no GPU cores planned" -ForegroundColor Yellow
-                    $assignedMap[$gpu] = @()
-                }
-            }
-
-            foreach ($kv in $plan.GetEnumerator()) {
-                $dev = $kv.Key
-                $cores = $kv.Value
-                if ($cores.Count -eq 0) { continue }
-                $core = [int]$cores[0]
-                $assignedMap[$dev] = $cores
-                $usedCores[[int]$core] = $true
-                $sid = Get-SmtSetIdForCore -core $core -smtSets $smtSets
-                if ($sid -ne $null) { $usedSmtSets[[int]$sid] = $true }
-
-                if ($dev.Category -eq 'Network') {
-                    if ($dev.Role -eq 'NDIS') {
-                        try {
-                            $ndisMode = $script:autoNdisAffinityMode
-                            AutoLog "[Exec][NIC] NDIS affinity mode: $ndisMode" 'DarkGray'
-                            if ($ndisMode -eq 'RSS' -or $ndisMode -eq 'BOTH') {
-                                Set-ItemProperty -Path $dev.RegistryPath -Name "*RssBaseProcNumber" -Value "$core" -Type String -ErrorAction Stop
-                                Set-ItemProperty -Path $dev.RegistryPath -Name "*NumRssQueues" -Value "1" -Type String -ErrorAction Stop
-                                AutoLog "[Exec][NIC] NDIS RSS: *RssBaseProcNumber=$core, *NumRssQueues=1 at $(Format-RegistryPathForDisplay $dev.RegistryPath)" 'DarkGray'
-                                Set-ItemProperty -Path $dev.RegistryPath -Name "*RssBaseProcGroup" -Value "0" -Type String -ErrorAction Stop
-                                Set-ItemProperty -Path $dev.RegistryPath -Name "*NumaNodeId" -Value "0" -Type String -ErrorAction Stop
-                                Set-ItemProperty -Path $dev.RegistryPath -Name "*MaxRssProcessors" -Value "1" -Type String -ErrorAction Stop
-                                Set-ItemProperty -Path $dev.RegistryPath -Name "*RSSMaxProcGroup" -Value "0" -Type String -ErrorAction Stop
-                                Set-ItemProperty -Path $dev.RegistryPath -Name "*RssMaxProcNumber" -Value "$core" -Type String -ErrorAction Stop
-                                AutoLog "[Exec][NIC] NDIS RSS extra: *RssBaseProcGroup=0, *NumaNodeId=0, *MaxRssProcessors=1, *RSSMaxProcGroup=0, *RssMaxProcNumber=$core" 'DarkGray'
-                            }
-                            if ($ndisMode -eq 'IRQ' -or $ndisMode -eq 'BOTH') {
-                                $irqTp = if ($dev.PSObject.Properties.Name -contains 'ConfigPath' -and $dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
-                                $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                                Set-DeviceAffinity $irqTp ("0x" + $mask) | Out-Null
-                                AutoLog "[Exec][NIC] NDIS IRQ Policy: AssignmentSetOverride=0x$mask + DevicePolicy=4 at $(Format-RegistryPathForDisplay $irqTp) -> core $core" 'DarkGray'
-                            }
-                        } catch { Write-Host "[Exec][NIC] NDIS fail: $_" -ForegroundColor Yellow }
-                    } else {
-                        $tp = Get-NetworkAdapterAffinityRegistryPath $dev
-                        $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                        Set-DeviceAffinity $tp ("0x" + $mask) | Out-Null
-                        AutoLog "[Exec][NIC] NetAdapterCx core $core" 'DarkGray'
-                    }
-                    $weakOccupiedCores += @($core)
-                } else {
-                    $mask = "{0:X16}" -f ([uint64](1 -shl $core))
-                    Set-DeviceAffinity $dev.RegistryPath ("0x" + $mask) | Out-Null
-                    AutoLog "[Exec] $($dev.DisplayName) → core $core" 'DarkGray'
-                    if ($dev.Category -eq 'USB') {
-                        $roles = Get-AutoOptRoles $dev
-                        if ($roles -contains 'Mouse' -or $roles -contains 'Controller') {
-                            $occupiedCores += @($core)
-                        } elseif (($roles.Count -eq 1) -and ($roles -contains 'Audio')) {
-                            $weakOccupiedCores += @($core)
-                        } elseif (($roles.Count -eq 1) -and ($roles -contains 'Keyboard')) {
-                            $weakOccupiedCores += @($core)
-                        } elseif (($roles -contains 'Audio') -and ($roles -contains 'Keyboard') -and
-                                  (($roles | Where-Object { $_ -ne 'Audio' -and $_ -ne 'Keyboard' }).Count -eq 0)) {
-                            $weakOccupiedCores += @($core)
-                        } else { $occupiedCores += @($core) }
-                    } elseif ($dev.Category -eq 'PCI' -and $dev.Role -eq 'Audio') {
-                        $weakOccupiedCores += @($core)
-                    }
-                }
-            }
-        }
-
 
         $policyNames = @{
             0 = "MachineDefault"
@@ -17874,61 +18237,7 @@ $btnAutoOpt.Add_Click({
             4 = "SpecifiedProcessors"
             5 = "SpreadMessagesAcrossAllProcessors"
         }
-
         $deviceResults = [System.Collections.ArrayList]::new()
-
-        foreach ($dev in $deviceList) {
-            $msiPath = if ($dev.Category -eq "Network") { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
-            if ($dev.Category -eq "Network") {
-
-                if ($dev.Role -eq "NDIS") {
-                    $ndisMode = $script:autoNdisAffinityMode
-                    if ($ndisMode -eq 'RSS' -or $ndisMode -eq 'BOTH') {
-                        try {
-                            Set-ItemProperty -Path $dev.RegistryPath -Name "*NumRssQueues" -Value "1" -Type String -ErrorAction Stop
-                        } catch { }
-                        try {
-                            Set-ItemProperty -Path $dev.RegistryPath -Name "*RssBaseProcGroup" -Value "0" -Type String -ErrorAction Stop
-                            Set-ItemProperty -Path $dev.RegistryPath -Name "*NumaNodeId" -Value "0" -Type String -ErrorAction Stop
-                            Set-ItemProperty -Path $dev.RegistryPath -Name "*MaxRssProcessors" -Value "1" -Type String -ErrorAction Stop
-                            Set-ItemProperty -Path $dev.RegistryPath -Name "*RSSMaxProcGroup" -Value "0" -Type String -ErrorAction Stop
-                        } catch { }
-                    }
-                    if ($ndisMode -eq 'IRQ' -or $ndisMode -eq 'BOTH') {
-                        $irqPolicyPath = if ($dev.PSObject.Properties.Name -contains 'ConfigPath' -and $dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
-                        Set-DevicePolicy $irqPolicyPath 4 | Out-Null
-                        AutoLog "[AutoOpt][NIC] NDIS IRQ Policy: DevicePolicy=4 at $(Format-RegistryPathForDisplay $irqPolicyPath)" 'DarkGray'
-                    }
-                    if ($applyNdisMsi) {
-                        $ndisMsiPath = Get-NetworkAdapterMSIRegistryPath $dev
-                        Set-DeviceMSI $ndisMsiPath 1 "" | Out-Null
-                        Set-DevicePriority $ndisMsiPath 3 | Out-Null
-                        AutoLog "[AutoOpt][NIC] NDIS MSI enabled, MessageNumberLimit=Unlimited at $(Format-RegistryPathForDisplay $ndisMsiPath)" 'DarkGray'
-                    }
-                }
-                elseif ($dev.Role -eq "NetAdapterCx") {
-                    $policyPath = Get-NetworkAdapterAffinityRegistryPath $dev
-                    Set-DevicePolicy $policyPath 4 | Out-Null
-                    if ($applyNdisMsi) {
-                        $netCxMsiPath = Get-NetworkAdapterMSIRegistryPath $dev
-                        Set-DeviceMSI $netCxMsiPath 1 "" | Out-Null
-                        Set-DevicePriority $netCxMsiPath 3 | Out-Null
-                        AutoLog "[AutoOpt][NIC] NetAdapterCx MSI enabled, MessageNumberLimit=Unlimited at $(Format-RegistryPathForDisplay $netCxMsiPath)" 'DarkGray'
-                    }
-                }
-
-                continue
-            }
-            if ($dev.Category -eq 'SSD' -or $dev.Category -eq 'HDD') {
-                $chosenMsgLimit = ""
-                Set-DeviceMSI $msiPath 1 $chosenMsgLimit | Out-Null
-                Set-DevicePriority $msiPath 3 | Out-Null
-                continue
-            }
-            $chosenMsgLimit = ""
-            Set-DeviceMSI $msiPath 1 $chosenMsgLimit | Out-Null
-            Set-DevicePriority $msiPath 3 | Out-Null
-        }
 
         $devIndex = 0
         foreach ($dev in $deviceList) {
@@ -18182,6 +18491,7 @@ $btnAutoOpt.Add_Click({
         Write-Host "  ================================================================" -ForegroundColor DarkCyan
         Write-Host ""
 
+        $script:CLIAutoOptOk = $true
         Show-DarkMessageBox -Message "Auto-optimization finished. A system restart may be required." -Title "Auto-Optimization" -Icon Information
     }
     catch {
@@ -18195,6 +18505,7 @@ $btnAutoOpt.Add_Click({
             }
         }
         Write-Host "[AutoOpt] Error: $autoOptErrMsg" -ForegroundColor Red
+        $script:CLIAutoOptError = $autoOptErrMsg
         Show-DarkMessageBox -Message $autoOptErrMsg -Title "Error" -Icon Error
     }
 
@@ -20088,6 +20399,11 @@ if ($script:CLIMode) {
             Write-Host "[CLI] $Title - Backup? -> $answer" -ForegroundColor DarkGray
             return [System.Windows.Forms.DialogResult]::$answer
         }
+        if ($Message -match 'USB IMOD') {
+            $answer = if ($script:CLIUsbImod) { 'Yes' } else { 'No' }
+            Write-Host "[CLI] $Title - USB IMOD? -> $answer" -ForegroundColor DarkGray
+            return [System.Windows.Forms.DialogResult]::$answer
+        }
         if ($Message -match 'MSI.*network') {
             $answer = if ($script:CLINicMsi) { 'Yes' } else { 'No' }
             Write-Host "[CLI] $Title - NIC MSI? -> $answer" -ForegroundColor DarkGray
@@ -20105,7 +20421,18 @@ if ($script:CLIMode) {
     try {
         if ($AutoOptimize) {
             Write-Host '[CLI] Triggering Auto-Optimization...' -ForegroundColor Cyan
-            $btnAutoOpt.PerformClick()
+            $script:CLIAutoOptOk = $false
+            $script:CLIAutoOptError = $null
+            $_onClick = [System.Windows.Forms.Control].GetMethod('OnClick', [System.Reflection.BindingFlags]'NonPublic,Instance')
+            if ($_onClick) { [void]$_onClick.Invoke($btnAutoOpt, @([System.EventArgs]::Empty)) } else { $btnAutoOpt.PerformClick() }
+            try {
+                if ($script:CLIAutoOptOk) {
+                    [void][System.Windows.Forms.MessageBox]::Show("Everything went well - Auto-Optimization completed successfully!`nEnjoy your tuned PC.`n`nA system restart may be required for some changes to take effect.", "Device Tweaker - Auto-Optimization", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+                } else {
+                    $_why = if ($script:CLIAutoOptError) { $script:CLIAutoOptError } else { 'Auto-Optimization did not complete. Run with -verbose to see the log.' }
+                    [void][System.Windows.Forms.MessageBox]::Show($_why, "Device Tweaker - Auto-Optimization failed", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+                }
+            } catch { }
         }
         Write-Host ''
         Write-Host '[CLI] Done. Exiting.' -ForegroundColor Green
@@ -20126,6 +20453,7 @@ if ($script:CLIMode) {
 }
 
 try {
+    Export-DeviceTweakerFunctionsToGlobal
     [void]$form.ShowDialog()
 } finally {
     $script:uiShuttingDown = $true

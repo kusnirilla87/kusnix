@@ -28,5 +28,5 @@ pause
 exit /b 1
 
 :RunScript
-start "" "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%"
+start "" "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%" 
 exit
