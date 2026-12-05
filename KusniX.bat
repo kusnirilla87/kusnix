@@ -58,7 +58,7 @@ echo			█████╔╝ ██║   ██║███████╗██
 echo			██╔═██╗ ██║   ██║╚════██║██║╚██╗██║██║     ██╔██╗ 
 echo			██║  ██╗╚██████╔╝███████║██║ ╚████║██║    ██╔╝ ██╗
 echo			╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝╚═╝    ╚═╝  ╚═╝
-echo             		        Tweaker[v1.8]
+echo             		        Tweaker[v1.82]
 echo ================================================================================
 echo.
 echo			[1] Windows Tasks Configuration
@@ -69,7 +69,7 @@ echo			[3] Disk Cleanup (cache, junk, leftovers...)
 echo.
 echo			[4] Network Adapter (Ethernet) Configuration
 echo.
-echo			[5] Interrupts Configuration
+echo			[5] Devices Interrupts Configuration
 echo.
 echo			[6] Toggle Interrupt Routing
 echo.		
@@ -261,7 +261,7 @@ echo                [███████████████████�
 echo             ====================================================
 timeout 1 >nul
 cls
-start "" "c:\kusnix\netadapter\netadapterpreset.bat
+start "" "c:\kusnix\netadapter\netadapterpreset.bat"
 goto menu
 
 :interrupts
@@ -319,7 +319,7 @@ echo =====================================================================
 echo.
 echo  Please wait. Checking your PC specifications...
 echo.
-start C:\kusnix\interrupts\devicetweaker.bat
+start C:\kusnix\interrupts\devicetweakerauto.bat
 goto autofinish
 
 
@@ -330,8 +330,10 @@ echo                 	    AUTO-OPTIMIZATION...
 echo =====================================================================
 echo.
 echo  [+] To apply the auto-optimization, you need to:
-echo  [+] Click AUTO OPTIMIZATION
-echo  [+] Then, one by one: No, Yes, Both, Ok
+echo  [+] Pick , what options do You need
+echo  [+] My recommendation: turn "Backup.., Configure MSI.., BOTH" on
+echo  [+] Click "Start"
+echo  [+] Wait about 1 minute
 echo  [+] Success! You can restart your PC to apply all changes.
 echo.
 echo =====================================================================
